@@ -14,7 +14,12 @@ const artState = { consent: null, denied: new Set(), asks: new Map(), busy: 0, u
 
 // The bridge, as the first script of the artifact's document.
 const ART_BRIDGE = `<script>(() => {
-  const pend = new Map(); let n = 0;
+  const pend = new Map(); let n = 0, told = false;
+  document.addEventListener('securitypolicyviolation', () => {
+    if (told) return;
+    told = true;
+    parent.postMessage({ __lumen: 1, id: 0, op: 'blocked' }, '*');
+  });
   const call = (op, args) => new Promise((resolve, reject) => {
     const id = ++n; pend.set(id, { resolve, reject });
     parent.postMessage({ __lumen: 1, id, op, args }, '*');
@@ -143,6 +148,7 @@ window.addEventListener('message', async (e) => {
   const d = e.data;
   if (!d || d.__lumen !== 1 || typeof d.id !== 'number' || typeof d.op !== 'string') return;
   const a = artCurrent();
+  if (d.op === 'blocked') return toast('This artifact tried to load something from the network. Lumen blocked it.');
   const reply = (value, error) => { try { e.source.postMessage({ __lumen: 2, id: d.id, value, error }, '*'); } catch (x) { /* gone */ } };
   if (!a) return reply(null, 'No artifact');
   const args = d.args && typeof d.args === 'object' ? d.args : {};

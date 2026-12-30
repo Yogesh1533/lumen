@@ -67,7 +67,7 @@ ${fence}`;
   ok('one artifact can be read with its code', one && one.title === 'Bridge App' && /lumen|Bridge App/.test(one.code) && one.ext === 'html');
   const pop = await call('GET', `/pop/${chat.id}/1/0`);
   ok('the pop-out is served', pop.status === 200 && /Bridge App/.test(pop.text));
-  ok('the pop-out has "Content-Security-Policy: sandbox allow-scripts"', pop.headers.get('content-security-policy') === 'sandbox allow-scripts', pop.headers.get('content-security-policy'));
+  ok('the pop-out is sandboxed and has no network', /^sandbox allow-scripts; default-src 'none';/.test(pop.headers.get('content-security-policy') || ''), pop.headers.get('content-security-policy'));
   ok('the pop-out says nosniff and no-store', pop.headers.get('x-content-type-options') === 'nosniff' && /no-store/.test(pop.headers.get('cache-control') || ''));
   const popMd = await call('GET', `/pop/${chat.id}/1/2`);
   ok('a markdown pop-out shows its text escaped', /&lt;b&gt;bold&lt;\/b&gt;/.test(popMd.text) && !/<b>bold<\/b>/.test(popMd.text));

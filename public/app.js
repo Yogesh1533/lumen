@@ -67,6 +67,9 @@ const api = async (path, opts = {}) => {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  // An earlier change is not on the disk (a full disk, for example): say so, not only in the log.
+  const unsaved = r.headers.get('x-lumen-unsaved');
+  if (unsaved && Date.now() - (api.warned || 0) > 15000) { api.warned = Date.now(); toast('Not saved to the disk: ' + decodeURIComponent(unsaved)); }
   return r.json();
 };
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -153,6 +156,15 @@ function artTitle(a) {
     : a.lang === 'md' ? (a.code.match(/^#{1,3}\s+(.+)$/m) || [])[1] : null;
   return (t || { html: 'HTML page', svg: 'SVG image', md: 'Document' }[a.lang]).trim().slice(0, 80);
 }
+// An artifact has no network: only what is inside it loads (the same policy as POLICY in
+// artifacts.js). It stands before everything else of the document, after the doctype.
+const ART_POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'none'";
+// Browsers do not hold WebRTC to a policy, so it is taken away before the artifact runs.
+const ART_NO_RTC = "<script>for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { Object.defineProperty(window, k, { value: undefined }); } catch (e) { /* not there */ }</" + 'script>';
+function artLock(doc) {
+  const m = doc.match(/^\s*<!doctype[^>]*>/i), head = m ? m[0] : '';
+  return `${head}<meta http-equiv="Content-Security-Policy" content="${ART_POLICY}">${ART_NO_RTC}${doc.slice(head.length)}`;
+}
 function artDoc(a) {
   if (a.lang === 'html') return a.code;
   if (a.lang === 'svg') return `<!doctype html><meta charset="utf-8"><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${a.code}</body>`;
@@ -169,7 +181,7 @@ function renderArtifact() {
   $('#artPrev').disabled = i === 0; $('#artNext').disabled = i === list.length - 1;
   $('#tabPreview').classList.toggle('on', tab === 'preview'); $('#tabCode').classList.toggle('on', tab === 'code');
   $('#artFrame').hidden = tab !== 'preview'; $('#artCode').hidden = tab !== 'code';
-  if (tab === 'preview') $('#artFrame').srcdoc = hooks.artDoc ? hooks.artDoc(artDoc(a), a) : artDoc(a); else $('#artCode').textContent = a.code;
+  if (tab === 'preview') $('#artFrame').srcdoc = artLock(hooks.artDoc ? hooks.artDoc(artDoc(a), a) : artDoc(a)); else $('#artCode').textContent = a.code;
 }
 function openArtifact(mi, n, tab = 'preview') {
   state.art.list = collectArtifacts();

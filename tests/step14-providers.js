@@ -163,14 +163,18 @@ async function startServer(port, env) {
     ok('the store file does not hold them in plain text', !enc.includes(KEY) && !enc.includes(mcpTok));
     ok('the browser learns that there is a Brave key, not the key', (await call('GET', '/settings')).json.web.hasBraveKey === true && !(await call('GET', '/settings')).text.includes('BRAVE-SECRET'));
     ok('the browser is told where the secrets are, with the warning of the file store', /Encrypted file/.test((await call('GET', '/providers')).json.secretStore.label) && !!(await call('GET', '/providers')).json.secretStore.warning);
-    // A second server on the same data reads the key from the store and uses it.
+    // A second server on a copy of the data (one folder takes one server) reads the key
+    // from the store and uses it.
+    const again = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-again-'));
+    for (const n of ['settings.json', 'secrets.enc', '.key']) fs.copyFileSync(path.join(DATA_DIR, n), path.join(again, n));
     const p2 = await freePort();
-    const s2 = await startServer(p2, { LUMEN_DATA: DATA_FILE });
+    const s2 = await startServer(p2, { LUMEN_DATA: path.join(again, 'chats.json') });
     const before = (await (await fetch(`http://127.0.0.1:${fakePort}/requests`)).json()).length;
     const r2 = await call('POST', '/chat', { model: 'pv-fake:echo-model', messages: [{ role: 'user', content: 'again' }] }, `http://localhost:${p2}`);
     const after = await (await fetch(`http://127.0.0.1:${fakePort}/requests`)).json();
     ok('after a restart the key comes back from the store', r2.status === 200 && after.length === before + 1 && after.at(-1).auth === 'Bearer ' + KEY);
     s2.kill(); await sleep(300);
+    fs.rmSync(again, { recursive: true, force: true });
     if (mcp.json && mcp.json.id) await call('DELETE', '/mcp/' + mcp.json.id);
     // An older settings.json with a plain secret: the next start moves it into the store.
     const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lumen-old-'));

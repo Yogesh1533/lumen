@@ -12,6 +12,7 @@ const ws = require('./workspace');
 const secrets = require('./secrets');
 const providers = require('./providers');
 const artifacts = require('./artifacts');
+const store = require('./store');
 const { nowStamp } = require('./stamp');
 const mcp = new McpManager();
 // The clock of the server is exported, so that it can be tested directly. The test
@@ -23,7 +24,17 @@ const PORT = process.env.PORT || 3100;
 const OLLAMA = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
 const DATA_FILE = process.env.LUMEN_DATA || path.join(__dirname, 'data', 'chats.json');
 const PUBLIC = path.join(__dirname, 'public');
+// Ollama answers these small questions at once; one that hangs must not hang the page.
+const OLLAMA_TIMEOUT = 5000;
 
+// Only Lumen itself may show Lumen in a frame (the split view does): another site could
+// lay its page over it and steal a click on an approval. `frame-src` also keeps an
+// artifact from sending its own frame to another site.
+const PAGE_HEADERS = {
+  'Content-Security-Policy': "frame-ancestors 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'",
+  'X-Frame-Options': 'SAMEORIGIN',
+  'X-Content-Type-Options': 'nosniff',
+};
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
@@ -31,18 +42,32 @@ const MIME = {
 };
 
 // ---- storage -------------------------------------------------------------
-let chats = {};
-try { chats = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { chats = {}; }
+const DATA_DIR = path.dirname(DATA_FILE);
+const writer = new store.Writer();
+// A data file that cannot be read, or a second server on the same folder, stops the
+// start: the message says why and nothing on the disk has been changed. The desktop app
+// loads this file with require(), so it gets the error and shows it in a dialog.
+function startOrStop(fn) {
+  try { return fn(); } catch (e) {
+    if (require.main !== module) throw e;
+    console.error('Lumen cannot start. ' + (e.message || e));
+    process.exit(1);
+  }
+}
+const unlock = startOrStop(() => store.lock(DATA_DIR));
+// 'exit' also fires after an uncaught error, so what waits is written then too.
+process.on('exit', () => { writer.flush(); unlock(); });
+module.exports.flush = () => writer.flush();
+let chats = startOrStop(() => store.readJson(DATA_FILE, {}));
 const PROJ_FILE = path.join(path.dirname(DATA_FILE), 'projects.json');
-let projects = {};
-try { projects = JSON.parse(fs.readFileSync(PROJ_FILE, 'utf8')); } catch { projects = {}; }
+let projects = startOrStop(() => store.readJson(PROJ_FILE, {}));
 const SETTINGS_FILE = path.join(path.dirname(DATA_FILE), 'settings.json');
 // Imported extensions are unpacked here: data/extensions/<id>.
 const EXT_DIR = path.join(path.dirname(DATA_FILE), 'extensions');
 // The skills of the user live in data/skills/<name>/ (a SKILL.md plus its own files).
 const SKILLS_DIR = path.join(path.dirname(DATA_FILE), 'skills');
 let settings = { memoryEnabled: true, memories: [], styles: [], mcpServers: [], toolToggles: {}, extensions: {}, skills: {}, web: { enabled: false, provider: '', searxngUrl: '', braveKey: '' }, providers: [], consent: {}, defaultModel: '' };
-try { const saved = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); settings = { ...settings, ...saved, web: { ...settings.web, ...(saved.web || {}) } }; } catch { /* first run */ }
+{ const saved = startOrStop(() => store.readJson(SETTINGS_FILE, {})); settings = { ...settings, ...saved, web: { ...settings.web, ...(saved.web || {}) } }; }
 if (!settings.toolToggles || typeof settings.toolToggles !== 'object') settings.toolToggles = {};
 if (!settings.extensions || typeof settings.extensions !== 'object') settings.extensions = {};
 if (!settings.skills || typeof settings.skills !== 'object') settings.skills = {};
@@ -50,8 +75,11 @@ if (!Array.isArray(settings.providers)) settings.providers = [];
 if (!settings.consent || typeof settings.consent !== 'object') settings.consent = {};
 // The secrets live in the vault (the Keychain, the Secret Service or an encrypted file);
 // settings.json only holds references to them. They are put back into memory here.
-const VAULT = secrets.open({ dataDir: path.dirname(SETTINGS_FILE) });
+const VAULT = secrets.open({ dataDir: DATA_DIR, expect: secrets.expectedStore(settings, DATA_DIR) });
+settings.secretStoreKind = VAULT.kind;
 const vaultCache = new Map();
+// The secrets the store did not give back at this start: their references stay in
+// settings.json, so they work again once the store does.
 const missingSecrets = secrets.resolve(settings, VAULT, vaultCache);
 // The workspace: the trusted folders, the folder and the mode of each chat, the folder
 // of each project and the scheduled tasks.
@@ -65,7 +93,6 @@ skills.sweepStaging(SKILLS_DIR, settings);
 // The starter skills are copied into the data folder on the first run. A skill that the
 // user has edited is never overwritten, and a skill that the user deleted stays deleted.
 skills.ensureStarters(SKILLS_DIR, settings);
-const timers = new Map();
 // A small ring buffer of the server's own log lines, shown in Settings > Troubleshooting.
 const LOG_MAX = 300;
 const logs = [];
@@ -77,22 +104,11 @@ for (const level of ['log', 'warn', 'error']) {
   const orig = console[level].bind(console);
   console[level] = (...args) => { logPush(level, args); orig(...args); };
 }
-function write(file, obj) {
-  clearTimeout(timers.get(file));
-  timers.set(file, setTimeout(() => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.tmp';
-    // The settings are written as a copy without their secrets: a function makes it at
-    // the time of the write.
-    let data;
-    try { data = typeof obj === 'function' ? obj() : obj; } catch (e) { console.error('Not saved: ' + (e.message || e)); return; }
-    fs.writeFileSync(tmp, JSON.stringify(data));
-    fs.renameSync(tmp, file);
-  }, 150));
-}
-const save = () => write(DATA_FILE, chats);
-const saveProjects = () => write(PROJ_FILE, projects);
-const saveSettings = () => write(SETTINGS_FILE, () => secrets.sanitize(settings, VAULT, vaultCache));
+// Each of these resolves with null once the file is written, or with the reason it is not.
+const save = () => writer.save(DATA_FILE, chats);
+const saveProjects = () => writer.save(PROJ_FILE, projects);
+// The settings are written as a copy without their secrets, made at the time of the write.
+const saveSettings = () => writer.save(SETTINGS_FILE, () => secrets.sanitize(settings, VAULT, vaultCache, missingSecrets));
 // ---- secrets ---------------------------------------------------------------
 // A secret (an MCP env value, a sensitive extension setting) never leaves the server:
 // the browser only ever gets the keys and a mask like "••••1234".
@@ -190,7 +206,7 @@ const sameServer = (c, s) => (c.transport || 'stdio') === (s.transport || 'stdio
   && JSON.stringify(c.args || []) === JSON.stringify(s.args || [])
   && (c.url || '') === (s.url || '');
 
-const publicSettings = () => ({ ...settings, mcpServers: settings.mcpServers.map(viewCfg), extensions: undefined, web: { ...settings.web, braveKey: '', hasBraveKey: !!settings.web.braveKey },
+const publicSettings = () => ({ ...settings, mcpServers: settings.mcpServers.map(viewCfg), extensions: undefined, secretStoreKind: undefined, web: { ...settings.web, braveKey: '', hasBraveKey: !!settings.web.braveKey },
   providers: settings.providers.map(providers.viewProvider), secretStore: { kind: VAULT.kind, label: VAULT.label, warning: VAULT.warning, missing: missingSecrets } });
 
 // ---- where a prompt goes ----------------------------------------------------------------
@@ -380,7 +396,7 @@ const capCache = new Map();
 async function capabilities(name) {
   if (capCache.has(name)) return capCache.get(name);
   try {
-    const r = await fetch(`${OLLAMA}/api/show`, { method: 'POST', body: JSON.stringify({ model: name }) });
+    const r = await fetch(`${OLLAMA}/api/show`, { method: 'POST', body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(OLLAMA_TIMEOUT) });
     const caps = (await r.json()).capabilities || [];
     capCache.set(name, caps);
     return caps;
@@ -394,14 +410,27 @@ function dayKey(t) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 function send(res, code, body) {
-  res.writeHead(code, { 'Content-Type': 'application/json' });
+  // A write that failed earlier is reported with every answer until it works again.
+  const unsaved = writer.error();
+  res.writeHead(code, { 'Content-Type': 'application/json', ...(unsaved ? { 'X-Lumen-Unsaved': encodeURIComponent(unsaved.slice(0, 200)) } : {}) });
   res.end(JSON.stringify(body));
+}
+// The answer to a change of a chat or a project waits until the change is on the disk.
+async function sendSaved(res, saving, body) {
+  const error = await saving;
+  return error ? send(res, 507, { error: 'Not saved to the disk: ' + error }) : send(res, 200, body);
 }
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 80e6) req.destroy(); });
-    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch (e) { reject(e); } });
+    // The bytes are joined before they are decoded: a character can be split over two chunks.
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 80e6) { reject(new Error('The request is larger than 80 MB')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => { try { const data = Buffer.concat(chunks).toString('utf8'); resolve(data ? JSON.parse(data) : {}); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
 }
@@ -434,7 +463,7 @@ async function api(req, res, url) {
 
   if (parts[0] === 'models' && m === 'GET') {
     try {
-      const r = await fetch(`${OLLAMA}/api/tags`);
+      const r = await fetch(`${OLLAMA}/api/tags`, { signal: AbortSignal.timeout(OLLAMA_TIMEOUT) });
       const j = await r.json();
       const models = await Promise.all((j.models || []).map(async (x) => ({
         id: x.name, size: x.size, family: x.details && x.details.family,
@@ -497,7 +526,7 @@ async function api(req, res, url) {
   if (parts[0] === 'diagnostics' && m === 'GET') {
     let ollama = { url: OLLAMA, reachable: false, models: [] };
     try {
-      const r = await fetch(`${OLLAMA}/api/tags`);
+      const r = await fetch(`${OLLAMA}/api/tags`, { signal: AbortSignal.timeout(OLLAMA_TIMEOUT) });
       const j = await r.json();
       ollama = { url: OLLAMA, reachable: true, models: (j.models || []).map((x) => x.name) };
     } catch { /* Ollama is down — the report says so */ }
@@ -709,7 +738,11 @@ async function api(req, res, url) {
       try { return send(res, 200, { models: await providers.fetchModels(cur) }); } catch (e) { return send(res, 502, { error: String(e.message || e) }); }
     }
     if (m === 'PUT') {
-      try { settings.providers[idx] = providers.cleanProvider(await readBody(req), cur); } catch (e) { return send(res, 400, { error: e.message }); }
+      try {
+        const b = await readBody(req);
+        settings.providers[idx] = providers.cleanProvider(b, cur);
+        if (b.clearKey === true) secrets.forget(missingSecrets, `provider/${cur.id}/key`);
+      } catch (e) { return send(res, 400, { error: e.message }); }
       saveSettings();
       return send(res, 200, providers.viewProvider(settings.providers[idx]));
     }
@@ -1053,7 +1086,7 @@ async function api(req, res, url) {
           w.searxngUrl = u.slice(0, 300);
         }
         if (typeof b.web.braveKey === 'string' && b.web.braveKey.trim()) w.braveKey = b.web.braveKey.trim().slice(0, 200);
-        if (b.web.clearBraveKey) w.braveKey = '';
+        if (b.web.clearBraveKey) { w.braveKey = ''; secrets.forget(missingSecrets, 'web/brave'); }
       }
       saveSettings();
       return send(res, 200, publicSettings());
@@ -1090,8 +1123,8 @@ async function api(req, res, url) {
     if (!id && m === 'POST') {
       const b = await readBody(req), now = Date.now();
       const p = { id: crypto.randomUUID(), name: (b.name || 'Untitled project').slice(0, 80), instructions: b.instructions || '', files: [], created: now, updated: now };
-      projects[p.id] = p; saveProjects();
-      return send(res, 200, p);
+      projects[p.id] = p;
+      return sendSaved(res, saveProjects(), p);
     }
     const p = projects[id];
     if (!p) return send(res, 404, { error: 'not found' });
@@ -1100,13 +1133,13 @@ async function api(req, res, url) {
         const b = await readBody(req);
         if (!b.name || typeof b.text !== 'string') return send(res, 400, { error: 'name and text required' });
         const f = { id: crypto.randomUUID(), name: String(b.name).slice(0, 200), text: b.text, size: b.size || b.text.length };
-        p.files.push(f); p.updated = Date.now(); saveProjects();
+        p.files.push(f); p.updated = Date.now();
         const { text, ...meta } = f;
-        return send(res, 200, { ...meta, chars: text.length });
+        return sendSaved(res, saveProjects(), { ...meta, chars: text.length });
       }
       if (m === 'DELETE' && parts[3]) {
-        p.files = p.files.filter((f) => f.id !== parts[3]); p.updated = Date.now(); saveProjects();
-        return send(res, 200, { ok: true });
+        p.files = p.files.filter((f) => f.id !== parts[3]); p.updated = Date.now();
+        return sendSaved(res, saveProjects(), { ok: true });
       }
     }
     if (m === 'GET') return send(res, 200, p);
@@ -1115,13 +1148,13 @@ async function api(req, res, url) {
       if (typeof b.name === 'string') p.name = b.name.trim().slice(0, 80) || p.name;
       if (typeof b.instructions === 'string') p.instructions = b.instructions;
       if (typeof b.localOnly === 'boolean') p.localOnly = b.localOnly;
-      p.updated = Date.now(); saveProjects();
-      return send(res, 200, projectSummary(p));
+      p.updated = Date.now();
+      return sendSaved(res, saveProjects(), projectSummary(p));
     }
     if (m === 'DELETE') {
       for (const c of Object.values(chats)) if (c.project === id) c.project = null; // chats are kept
-      delete projects[id]; saveProjects(); save();
-      return send(res, 200, { ok: true });
+      delete projects[id];
+      return sendSaved(res, Promise.all([saveProjects(), save()]).then((e) => e.find(Boolean) || null), { ok: true });
     }
   }
 
@@ -1145,8 +1178,11 @@ async function api(req, res, url) {
       const now = nowStamp();
       const c = { id: crypto.randomUUID(), title: b.title || 'New Chat', model: b.model || '',
         system: b.system || '', style: b.style || '', project: projects[b.project] ? b.project : null, pinned: false, created: now, updated: now, messages: b.messages || [] };
-      chats[c.id] = c; save();
-      return send(res, 200, c);
+      chats[c.id] = c;
+      const error = await save();
+      // The page does not get an id for it and will try again: do not keep a second copy.
+      if (error) { delete chats[c.id]; save(); }
+      return error ? send(res, 507, { error: 'Not saved to the disk: ' + error }) : send(res, 200, c);
     }
     if (id && id !== 'export' && !chats[id]) return send(res, 404, { error: 'not found' });
     if (id === 'export' && m === 'GET') {
@@ -1159,11 +1195,12 @@ async function api(req, res, url) {
       const b = await readBody(req);
       for (const k of ['title', 'model', 'system', 'pinned', 'messages', 'titled', 'style']) if (k in b) chats[id][k] = b[k];
       if ('project' in b) chats[id].project = projects[b.project] ? b.project : null;
-      chats[id].updated = nowStamp(); save();
-      return send(res, 200, summary(chats[id]));
+      const c = chats[id];
+      c.updated = nowStamp();
+      return sendSaved(res, save(), summary(c));
     }
-    if (id && m === 'DELETE') { delete chats[id]; save(); if (settings.workspace.chats[id]) { delete settings.workspace.chats[id]; saveSettings(); } return send(res, 200, { ok: true }); }
-    if (!id && m === 'DELETE') { chats = {}; save(); return send(res, 200, { ok: true }); }
+    if (id && m === 'DELETE') { delete chats[id]; if (settings.workspace.chats[id]) { delete settings.workspace.chats[id]; saveSettings(); } return sendSaved(res, save(), { ok: true }); }
+    if (!id && m === 'DELETE') { chats = {}; return sendSaved(res, save(), { ok: true }); }
   }
 
   send(res, 404, { error: 'not found' });
@@ -1191,7 +1228,7 @@ http.createServer(async (req, res) => {
     if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404); return res.end('Not found'); }
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', ...PAGE_HEADERS });
       res.end(buf);
     });
   } catch (e) {
@@ -1200,11 +1237,11 @@ http.createServer(async (req, res) => {
 }).listen(PORT, '127.0.0.1', () => {
   // A secret that an older Lumen kept in settings.json moves into the vault now.
   saveSettings();
-  if (missingSecrets.length) console.warn(`${missingSecrets.length} secret(s) were not found in the ${VAULT.label}: enter them again`);
+  if (missingSecrets.length) console.warn(`${missingSecrets.length} secret(s) could not be read from the ${VAULT.label}. Nothing was forgotten: unlock it and restart Lumen, or enter them again`);
   console.log(`Lumen running at http://localhost:${PORT} (Ollama: ${OLLAMA})`);
   for (const cfg of settings.mcpServers) if (cfg.enabled) mcp.connect(cfg).then((i) => {
     if (i.status === 'connected') console.log(`MCP ${cfg.name}: connected (${i.tools.length} tools)`);
     else console.warn(`MCP ${cfg.name}: ${i.status} — details in Settings > Tools`);
   });
 });
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => mcp.closeAll().finally(() => process.exit(0)));
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => mcp.closeAll().finally(() => process.exit(0)));

@@ -44,17 +44,26 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&
 // The page of a pop-out. Markdown is shown as its text (the renderer of the app is in
 // the page, and this page has no app).
 function page(a) {
-  if (a.lang === 'html') return a.code;
+  if (a.lang === 'html') {
+    const m = a.code.match(/^\s*<!doctype[^>]*>/i), head = m ? m[0] : '';
+    return head + NO_RTC + a.code.slice(head.length);
+  }
   if (a.lang === 'svg') return `<!doctype html><meta charset="utf-8"><title>${esc(title(a))}</title><body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#fff">${a.code}</body>`;
   return `<!doctype html><meta charset="utf-8"><title>${esc(title(a))}</title><style>body{font:16px/1.6 -apple-system,Segoe UI,sans-serif;max-width:760px;margin:32px auto;padding:0 20px;color:#1b1b24}pre{white-space:pre-wrap;font:inherit}</style><pre>${esc(a.code)}</pre>`;
 }
+// What an artifact may load: only what is inside it. Code a model wrote (perhaps after it
+// read a hostile page or file) must not be able to send anything out. The preview puts
+// the same policy into the document (ART_POLICY in public/app.js; a test compares them).
+const POLICY = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'none'";
+// Browsers do not hold WebRTC to a policy, so it is taken away before the artifact runs.
+const NO_RTC = "<script>for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { Object.defineProperty(window, k, { value: undefined }); } catch (e) { /* not there */ }</" + 'script>';
 const POP_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   // The page gets an opaque origin of its own: no API, no cookies, no storage of Lumen.
-  'Content-Security-Policy': 'sandbox allow-scripts',
+  'Content-Security-Policy': 'sandbox allow-scripts; ' + POLICY,
   'X-Content-Type-Options': 'nosniff',
   'Cache-Control': 'no-store',
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
-module.exports = { collect, title, list, find, page, POP_HEADERS, EXT };
+module.exports = { collect, title, list, find, page, POLICY, POP_HEADERS, EXT };

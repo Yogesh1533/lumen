@@ -400,7 +400,7 @@ body.embed header.compact select, body.embed header.compact button { font-size: 
 .wsfile .wh, .wsrun .wh { display: flex; gap: 8px; align-items: center; }
 .wsfile .wh b, .wsrun .wh code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 pre.diff, pre.preview.diff, .wsrun pre { max-height: 360px; overflow: auto; font-size: 12px; white-space: pre; }
-pre.preview { margin: 6px 0; padding: 8px; border-radius: 6px; background: var(--code-bg, rgba(127,127,127,.1)); }
+pre.preview { margin: 6px 0; padding: 8px; border-radius: 6px; background: var(--code); color: var(--code-fg); }
 .dl-add { color: #15803d; } .dl-del { color: #b91c1c; } .dl-hunk { color: #6b7280; }
 .chat .wait { margin-left: 4px; font-size: 11px; padding: 0 6px; border-radius: 9px; background: #f59e0b; color: #111; }
 .seg button.on { font-weight: 600; text-decoration: underline; }

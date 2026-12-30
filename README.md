@@ -13,6 +13,8 @@ node server.js          # http://localhost:3100
 
 Needs **Node 22+** (22 is the current LTS; Node 18 and 20 are end-of-life).
 
+To run it all the time on a Mac (start at login, nightly backup, restore, update, access from another Mac), see [ops/README.md](ops/README.md).
+
 Env vars: `PORT` (3100), `OLLAMA_BASE_URL` (http://127.0.0.1:11434), `LUMEN_DATA` (data/chats.json).
 
 ### Desktop app (Electron)
@@ -75,7 +77,7 @@ npm run desktop         # starts the server inside the app, or uses a Lumen that
 - Secret store: provider keys, the Brave key, the environment values of MCP servers and the sensitive settings of extensions are kept in the **macOS Keychain** (service “Lumen”), the Linux Secret Service (`secret-tool`), or — when neither works — an encrypted file `data/secrets.enc` with its key in `data/.key` (mode 600; the dialog warns that this only keeps them out of plain sight). `settings.json` holds references only, and a secret an older Lumen wrote there moves into the store on the next start. Set `LUMEN_SECRETS=keychain|secret-tool|file` to choose
 - Research (🔎 next to the message box, when the web tools can search): the next message starts a research run. After **one consent up front**, the model plans, then searches and reads pages without a question per call — within a budget of 8 searches, 15 pages and 6 minutes (a call over it is refused, the web tools are taken away when it is spent, and the run is stopped a minute after the time is up). A bar shows the searches and pages, with Stop. Every page read gets a source number; the report has numbered citations and a source list (a report without citations is sent back once to add them) and opens as a Markdown artifact
 - AI-powered artifacts: an artifact (still in its opaque-origin sandbox) can call `window.lumen.ask(prompt)` (the model of the chat answers), `window.lumen.storage.get/set/remove/keys` (up to 100 KB of its own data) and `window.lumen.openLink(url)`. The first use asks you, per artifact; prompts are limited to 4,000 characters and 10 a minute, one at a time; a ✦ badge shows when an artifact uses Lumen. Links in an artifact open only after you confirm
-- Artifact library (🗂): every artifact of every chat, with search, Open, Pop out and Download. **Pop out** opens an artifact in a tab of its own at `/pop/<chat>/<message>/<block>`, served with `Content-Security-Policy: sandbox allow-scripts` so it keeps an opaque origin (no API, no storage, no bridge)
+- Artifact library (🗂): every artifact of every chat, with search, Open, Pop out and Download. **Pop out** opens an artifact in a tab of its own at `/pop/<chat>/<message>/<block>`, served with a `Content-Security-Policy` that sandboxes it (an opaque origin: no API, no storage, no bridge) and gives it no network
 - Try another model: regenerate a reply with a different model (the old answer stays as another version), or compare two models side by side in the ⚖ dialog and keep the answer you prefer
 - Troubleshooting (🧠 → Troubleshooting…): the server's own log lines, a diagnostic report (versions, data folder, Ollama reachability and model list — never chat content) and a copy button for bug reports. The log shows the status of the MCP servers, never their output — that stays in the Tools dialog
 - Safe markdown rendering (code blocks with copy, lists, tables, quotes)
@@ -136,7 +138,10 @@ npm run desktop         # starts the server inside the app, or uses a Lumen that
 - **The workspace is not a sandbox.** An approved command runs as you, with your permissions, and can do anything you can do in a terminal. What Lumen does: it keeps every file tool inside the folder of the chat (the path is resolved with `realpath` and checked again just before a write; a symlink that leads out is refused, and an existing symlink is never written through), it refuses protected folders, and the server only runs an edit (in the Ask mode) or a command with a one-time approval token made by the preview the card shows — bound to the chat, the tool, the exact arguments and, for an edit, the file as it was at the preview (a file that changed after you approved is not written). The token stops a page bug or a replay from running something you did not see; it is not a defence against a script running in Lumen's own page, which has the same rights you have. A scheduled task never edits files or runs commands, whatever its tool list says.
 - The artifact bridge only answers the artifact preview of the page (the message must come from that frame, with the opaque origin), only after your consent for that artifact, and only within its limits. An artifact's data is kept per chat and artifact title in this browser; an artifact cannot read another's. A prompt of an artifact goes through the same cloud consent and Local only rules as a chat, and it can never start a research run.
 - A research run auto-approves only `web_search` and `fetch_page`, only in its chat and only within its budget; pages are untrusted text and the instructions tell the model never to follow instructions found in them.
-- Artifact previews are sandboxed with an opaque origin and cannot reach the API or your chats.
+- Artifact previews are sandboxed with an opaque origin and cannot reach the API or your chats. They have no network either: images, scripts, styles and requests from the internet are blocked (an artifact that needs a library from a CDN does not work), and Lumen says when it blocked something. One gap is left in a pop-out, which is a tab of its own: its script can still send that tab to another address.
+- The file tools of the workspace never open files that look like they hold secrets (`.env`, `*.pem`, `*.key`, `id_*`, `credentials*`, `secrets.*` and the like; `.env.example` is fine). An approved shell command still can.
+- Only Lumen itself can show Lumen in a frame.
+- A data file that is damaged stops the start and is left as it is; nothing starts empty over it. One data folder takes one server (`data/.lock`). A change of a chat or a project is answered when it is on the disk, and a write that fails is shown in the page and tried again.
 - The second pane of the split view and the side chat are Lumen itself (the same origin, the same rights as the window you are in — they are not sandboxed, and they can use the API). Only the artifact preview is kept apart.
 - Web pages and search results are untrusted text that the model will read. Keep tool approval on, and be wary of approving other tools right after a model has read a page you don't trust. A Brave API key is stored in plain text in `data/settings.json` (never sent back to the browser).
 - Dictation is not local: see above.
@@ -144,5 +149,5 @@ npm run desktop         # starts the server inside the app, or uses a Lumen that
 
 ## Development
 
-- Tests: `npm test` (or `tests/run.sh 1 5`) drives a throwaway server in Chrome over CDP. Pin a local model with `LUMEN_TEST_MODEL=gemma4:latest` so test prompts stay off cloud models.
+- Tests: `npm test` (or `tests/run.sh 1 5`) drives a throwaway server in Chrome over CDP. Step 16 (`tests/run.sh 16`, data safety and approvals) needs no model. Pin a local model with `LUMEN_TEST_MODEL=gemma4:latest` so test prompts stay off cloud models.
 - Roadmap and handoff notes for continuing the project: [docs/ROADMAP.md](docs/ROADMAP.md).

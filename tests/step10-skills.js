@@ -53,7 +53,15 @@ function portBusy(port) {
     s.on('error', () => resolve(false));
   });
 }
-// A second Lumen with the same data folder: this is the code path of a restart.
+// A second Lumen that sees the same skills and settings: this is the code path of a
+// restart. One data folder takes one server only, so the second one gets a folder of its
+// own with a copy of the JSON files; its skills folder IS the first one (a link).
+function restartData() {
+  const dir = fs.mkdtempSync(path.join(TMP, 'restart-'));
+  for (const n of ['settings.json', 'chats.json', 'projects.json']) if (fs.existsSync(path.join(DATA_DIR, n))) fs.copyFileSync(path.join(DATA_DIR, n), path.join(dir, n));
+  fs.symlinkSync(SKILLS_DIR, path.join(dir, 'skills'), 'dir');
+  return path.join(dir, 'chats.json');
+}
 async function startServer(port) {
   // The port must be free before the new server starts. A server of the last step that
   // is still shutting down would answer the poll below, and the new server would die
@@ -64,7 +72,7 @@ async function startServer(port) {
     await sleep(100);
   }
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(port), LUMEN_DATA: DATA_FILE },
+    env: { ...process.env, PORT: String(port), LUMEN_DATA: restartData() },
     stdio: 'ignore',
   });
   const url = 'http://127.0.0.1:' + port;

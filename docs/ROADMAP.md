@@ -55,6 +55,8 @@ in section 6 (manual checks). The user asked for all of them to be run autonomou
 | File | Role |
 |---|---|
 | `server.js` | Zero-framework Node API: chats/projects/settings storage, request **guard**, Ollama proxy, MCP routes |
+| `store.js` | Reads and writes the data files: a damaged file is an error (never an empty start), pending writes are flushed on exit, one server per data folder |
+| `ops/` | LaunchAgent installer for macOS, backup and restore (see `ops/README.md`) |
 | `mcp.js` | MCP client manager (stdio + Streamable HTTP) on `@modelcontextprotocol/sdk` |
 | `webtools.js` | Built-in `fetch_page` / `web_search` with SSRF protection |
 | `public/app.js` | The whole single-page UI (vanilla JS, no build step) |

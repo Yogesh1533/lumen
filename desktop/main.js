@@ -59,12 +59,13 @@ function setPrefs(p) {
 // ---- the server ----------------------------------------------------------------------
 const lumenUp = () => fetch(ORIGIN + '/api/config', { signal: AbortSignal.timeout(1500) })
   .then((r) => r.ok ? r.json() : null).then((j) => !!(j && j.name === 'Lumen'), () => false);
+let ownServer = null;   // the server of this process (not a reused one)
 async function startServer() {
   // A Lumen that already runs on the port is used as it is: two servers must not write
   // the same data folder.
   if (await lumenUp()) return 'reused';
   process.env.PORT = String(PORT);
-  require(path.join(ROOT, 'server.js'));
+  ownServer = require(path.join(ROOT, 'server.js'));
   for (let i = 0; i < 80; i++) { if (await lumenUp()) return 'started'; await new Promise((r) => setTimeout(r, 125)); }
   throw new Error('The Lumen server did not start on port ' + PORT);
 }
@@ -117,7 +118,7 @@ function showMain() {
   win.show(); win.focus();
 }
 function send(channel, payload) {
-  if (!win || win.webContents.isLoading()) return false;
+  if (!win || win.webContents.isLoadingMainFrame()) return false;   // not isLoading(): that is also true while an artifact frame loads
   win.webContents.send('desktop:' + channel, payload);
   return true;
 }
@@ -331,5 +332,5 @@ app.whenReady().then(async () => {
 });
 app.on('activate', () => showMain());
 app.on('before-quit', () => { quitting = true; });
-app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('will-quit', () => { globalShortcut.unregisterAll(); if (ownServer) ownServer.flush(); });
 app.on('window-all-closed', () => { if (!prefs.background) app.quit(); });

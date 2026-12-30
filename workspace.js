@@ -129,6 +129,30 @@ function resolveIn(root, p, { mustExist = true } = {}) {
   return { abs: real, rel: path.relative(realRoot, real) || '.', root: realRoot };
 }
 
+// ---- secret files ------------------------------------------------------------
+// Files that hold keys, passwords or tokens. The file tools never read, search or write
+// them: what a tool returns goes to the model, and with a cloud model off this computer.
+// (An approved shell command can still read them; the card shows the command.)
+const SECRET_DIRS = /^\.(ssh|aws|azure|gnupg|secrets|kube|docker)$/i;
+const SECRET_FILES = [
+  /^\.env(rc|\..+)?$/i, /\.env$/i, /\.(pem|key|p12|pfx|p8|jks|keystore|kdbx|ppk|asc|gpg)$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/i, /^\.?(netrc|npmrc|pypirc|pgpass|git-credentials|htpasswd|my\.cnf)$/i,
+  /^\.?(credentials?|secrets?|tokens?|passwords?)(\.(json|ya?ml|toml|ini|txt|env|cfg|conf|xml|enc|csv))?$/i,
+  /(credentials?|client[-_]?secret|service[-_]?account|api[-_]?keys?|auth[-_]?token)[^/]*\.(json|ya?ml|toml|ini|txt|cfg|conf|xml|csv)$/i,
+  /\.tfstate(\.backup)?$/i, /\.tfvars$/i,
+];
+const SECRET_EXAMPLE = /\.(example|sample|template|dist)$/i;   // .env.example holds no secret
+function isSecretPath(p) {
+  const parts = String(p).split(/[\\/]+/).filter(Boolean);
+  const name = parts.pop() || '';
+  if (parts.some((d) => SECRET_DIRS.test(d)) || SECRET_DIRS.test(name)) return true;
+  return !SECRET_EXAMPLE.test(name) && SECRET_FILES.some((re) => re.test(name));
+}
+// `asked` is the path of the model and `abs` the real one (a link can hide the name).
+function refuseSecret(asked, abs) {
+  if (isSecretPath(asked) || isSecretPath(abs)) throw new Error(`"${asked}" looks like a file with secrets (keys, passwords or tokens). Lumen does not open it for the model.`);
+}
+
 const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 const sha = (x) => crypto.createHash('sha256').update(x).digest('hex');
 function readMaybe(file) { try { return fs.readFileSync(file); } catch { return null; } }
@@ -193,6 +217,7 @@ function readFile(root, a) {
   const r = resolveIn(root, a.path);
   const st = fs.statSync(r.abs);
   if (st.isDirectory()) throw new Error(`"${a.path}" is a folder: use fs_list`);
+  refuseSecret(a.path, r.abs);
   const fd = fs.openSync(r.abs, 'r');
   let buf;
   try { buf = Buffer.alloc(Math.min(st.size, LIMITS.readBytes * 4)); fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
@@ -214,15 +239,17 @@ function search(root, a) {
   let re = null;
   if (a.regex) { try { re = new RegExp(q, 'i'); } catch (e) { throw new Error('That is not a valid regular expression'); } }
   const r = resolveIn(root, a.path || '.');
+  if (!fs.statSync(r.abs).isDirectory()) refuseSecret(a.path, r.abs);
   const hits = [];
   const walk = (dir) => {
+    if (isSecretPath(path.join(dir, 'x'))) return;   // inside ~/.ssh and the like
     let ents;
     try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const d of ents) {
       if (hits.length >= LIMITS.searchMatches) return;
       const f = path.join(dir, d.name);
       if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name)) walk(f); continue; }
-      if (!d.isFile()) continue;
+      if (!d.isFile() || isSecretPath(f)) continue;
       let buf;
       try { if (fs.statSync(f).size > LIMITS.searchFileBytes) continue; buf = fs.readFileSync(f); } catch { continue; }
       if (isBinary(buf)) continue;
@@ -247,6 +274,7 @@ function planWrite(root, tool, a) {
     const content = typeof a.content === 'string' ? a.content : '';
     if (Buffer.byteLength(content) > LIMITS.writeBytes) throw new Error(`The content is larger than ${LIMITS.writeBytes} bytes`);
     const r = resolveIn(root, a.path, { mustExist: false });
+    refuseSecret(a.path, r.abs);
     let old = null;
     if (fs.existsSync(r.abs)) {
       const st = fs.statSync(r.abs);
@@ -258,6 +286,7 @@ function planWrite(root, tool, a) {
     return { r, old, next: content, diff: unified(r.rel, oldText, content, !old) };
   }
   const r = resolveIn(root, a.path);
+  refuseSecret(a.path, r.abs);
   if (fs.statSync(r.abs).isDirectory()) throw new Error(`"${a.path}" is a folder`);
   const old = fs.readFileSync(r.abs);
   if (isBinary(old)) throw new Error(`"${a.path}" is a binary file`);
@@ -498,12 +527,14 @@ function writeContained(root, abs, data) {
 
 // The environment of a command: the secrets of the user stay out (API keys, tokens,
 // passwords, the SSH and GPG agents, the variables of Lumen itself).
-const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE)/i;
+const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE|DSN|DATABASE_UR[IL]|WEBHOOK|CONNECTION_STRING|CONN_STR)/i;
+// A URL with a password in it, whatever the variable is called (REDIS_URL, a proxy …).
+const SECRET_VALUE = /:\/\/[^/\s@]*:[^/\s@]+@/;
 const SECRET_PREFIX = /^(ANTHROPIC_|OPENAI_|AWS_|AZURE_|GOOGLE_|GCP_|GH_|GITHUB_|GITLAB_|HF_|HUGGING|NPM_|LUMEN_|OLLAMA_|SSH_|GPG_|DOCKER_|KUBE)/i;
 function scrubEnv(env) {
   const out = {};
   for (const [k, v] of Object.entries(env || {})) {
-    if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k)) continue;
+    if (SECRET_NAME.test(k) || SECRET_PREFIX.test(k) || SECRET_VALUE.test(String(v))) continue;
     out[k] = v;
   }
   out.TERM = 'dumb';
@@ -515,4 +546,4 @@ function scrubEnv(env) {
 const ok = (text) => ({ isError: false, text });
 const validSession = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
 
-module.exports = { Workspace, validateFolder, resolveIn, scrubEnv, tools, needsApproval, LIMITS, validSession, inside, WRITE_TOOLS };
+module.exports = { Workspace, isSecretPath, validateFolder, resolveIn, scrubEnv, tools, needsApproval, LIMITS, validSession, inside, WRITE_TOOLS };

@@ -62,16 +62,20 @@ function secretTool(service) {
 function fileVault(dir) {
   const keyFile = path.join(dir, '.key'), dataFile = path.join(dir, 'secrets.enc');
   const key = () => {
-    try { const k = fs.readFileSync(keyFile); if (k.length === 32) return k; } catch { /* make one */ }
+    let k = null;
+    try { k = fs.readFileSync(keyFile); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (k && k.length === 32) return k;
+    // A new key would make the secrets that are already there unreadable for good.
+    if (k || fs.existsSync(dataFile)) throw new Error('The key of the secret store (data/.key) is missing or damaged');
     fs.mkdirSync(dir, { recursive: true });
-    const k = crypto.randomBytes(32);
+    k = crypto.randomBytes(32);
     fs.writeFileSync(keyFile, k, { mode: 0o600 });
     fs.chmodSync(keyFile, 0o600);
     return k;
   };
   const load = () => {
     let raw;
-    try { raw = fs.readFileSync(dataFile); } catch { return {}; }
+    try { raw = fs.readFileSync(dataFile); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
     const iv = raw.subarray(0, 12), tag = raw.subarray(12, 28), body = raw.subarray(28);
     const d = crypto.createDecipheriv('aes-256-gcm', key(), iv);
     d.setAuthTag(tag);
@@ -97,7 +101,7 @@ function fileVault(dir) {
 
 // Choose the store: LUMEN_SECRETS=keychain|secret-tool|file forces one; otherwise the
 // system store is used when it works (it is probed once) and the file when it does not.
-function open({ dataDir, service = process.env.LUMEN_SECRETS_SERVICE || 'Lumen', prefer = process.env.LUMEN_SECRETS || 'auto' } = {}) {
+function open({ dataDir, service = process.env.LUMEN_SECRETS_SERVICE || 'Lumen', prefer = process.env.LUMEN_SECRETS || 'auto', expect = '' } = {}) {
   const probe = (v) => {
     const name = '__lumen_probe_' + crypto.randomBytes(4).toString('hex');
     try { v.set(name, 'probe'); const ok = v.get(name) === 'probe'; v.del(name); return ok; } catch { try { v.del(name); } catch { /* gone */ } return false; }
@@ -105,9 +109,22 @@ function open({ dataDir, service = process.env.LUMEN_SECRETS_SERVICE || 'Lumen',
   if (prefer === 'file') return fileVault(dataDir);
   if (prefer === 'keychain') return keychain(service);
   if (prefer === 'secret-tool') return secretTool(service);
+  if (expect === 'file' && fs.existsSync(path.join(dataDir, 'secrets.enc'))) return fileVault(dataDir);
+  // The secrets are already in a system store: a locked Keychain (a start over SSH, for
+  // example) must not make Lumen begin a second store in a file.
+  if (expect === 'keychain' && process.platform === 'darwin') return keychain(service);
+  if (expect === 'secret-tool' && process.platform === 'linux' && which('secret-tool')) return secretTool(service);
   if (process.platform === 'darwin' && fs.existsSync('/usr/bin/security')) { const v = keychain(service); if (probe(v)) return v; }
   if (process.platform === 'linux' && which('secret-tool')) { const v = secretTool(service); if (probe(v)) return v; }
   return fileVault(dataDir);
+}
+
+// The store that holds the secrets of these settings. Settings of an older Lumen do not
+// say it: when they refer to secrets and there is no file store, it is the system's.
+function expectedStore(settings, dataDir) {
+  if (settings.secretStoreKind) return settings.secretStoreKind;
+  if (!(settings.secretRefs || []).length || fs.existsSync(path.join(dataDir, 'secrets.enc'))) return '';
+  return { darwin: 'keychain', linux: 'secret-tool' }[process.platform] || '';
 }
 
 // ---- settings.json without the secrets ---------------------------------------------------
@@ -132,16 +149,25 @@ const isRef = (v) => !!(v && typeof v === 'object' && typeof v.$secret === 'stri
 // replaced by a reference. `cache` remembers what the store already holds (a hash per
 // name), so an unchanged secret is not written again. Secrets that are gone (a removed
 // server, a cleared key) are removed from the store.
-function sanitize(settings, vault, cache) {
+// `missing` lists the secrets the store did not give back at the start: as long as the
+// user enters no new value, their reference is written again instead of an empty value.
+const forget = (missing, name) => { const i = missing.indexOf(name); if (i >= 0) missing.splice(i, 1); };
+function sanitize(settings, vault, cache, missing = []) {
   const copy = JSON.parse(JSON.stringify(settings));
   const names = new Set();
   for (const [name, get, set] of secretSlots(copy)) {
     const v = get();
+    if ((v === undefined || v === null || v === '') && missing.includes(name)) {
+      names.add(name);
+      set((missing.refs || {})[name] || { $secret: name });
+      continue;
+    }
     if (v === undefined || v === null || v === '' || isRef(v)) continue;
     const json = typeof v !== 'string';
     const text = json ? JSON.stringify(v) : v;
     const h = crypto.createHash('sha256').update(text).digest('hex');
     if (cache.get(name) !== h) { vault.set(name, text); cache.set(name, h); }
+    forget(missing, name);
     names.add(name);
     set(json ? { $secret: name, json: true } : { $secret: name });
   }
@@ -155,11 +181,13 @@ function sanitize(settings, vault, cache) {
 // the next save moves it into the store.
 function resolve(settings, vault, cache) {
   const missing = [];
+  missing.refs = {};   // the references as they were, for the next save
   for (const [name, get, set] of secretSlots(settings)) {
     const v = get();
     if (!isRef(v)) continue;
-    const text = vault.get(v.$secret);
-    if (text == null) { missing.push(name); set(''); continue; }
+    let text = null;
+    try { text = vault.get(v.$secret); } catch { /* the store cannot be read now */ }
+    if (text == null) { missing.push(name); missing.refs[name] = v; set(''); continue; }
     let val = text;
     if (v.json) { try { val = JSON.parse(text); } catch { val = text; } }
     set(val);
@@ -172,4 +200,4 @@ function resolve(settings, vault, cache) {
   return missing;
 }
 
-module.exports = { open, sanitize, resolve, secretSlots, fileVault, keychain, secretTool };
+module.exports = { open, expectedStore, forget, sanitize, resolve, secretSlots, fileVault, keychain, secretTool };

@@ -9,11 +9,19 @@ const MAX_BYTES = 500 * 1024;
 const MAX_TEXT = 12000;
 const TIMEOUT = 10000;
 
+// The eight 16-bit groups of an IPv6 address (the URL parser accepts every spelling and
+// writes the last 32 bits as hex).
+function groups6(ip) {
+  const s = new URL(`http://[${ip.replace(/%.*$/, '')}]`).hostname.slice(1, -1);
+  const [a, b] = s.split('::').map((x) => (x ? x.split(':') : []));
+  const all = b === undefined ? a : [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  return all.map((x) => parseInt(x, 16));
+}
+const dotted = (hi, lo) => [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
+
 // True for loopback, private, link-local, CGNAT, multicast and other non-public addresses.
 function isPrivateIp(ip) {
   ip = String(ip).toLowerCase();
-  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) ip = mapped[1];
   if (net.isIPv4(ip)) {
     const [a, b] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || a >= 224 ||
@@ -22,7 +30,13 @@ function isPrivateIp(ip) {
       (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19));
   }
   if (net.isIPv6(ip)) {
-    return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+    const g = groups6(ip);
+    // An IPv4 address inside an IPv6 one is judged as the IPv4 address: mapped and
+    // compatible (::ffff:a.b.c.d, ::a.b.c.d — also :: and ::1), NAT64 and 6to4.
+    if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) return isPrivateIp(dotted(g[6], g[7]));
+    if (g[0] === 0x64 && g[1] === 0xff9b) return g.slice(2, 6).some((x) => x !== 0) || isPrivateIp(dotted(g[6], g[7]));
+    if (g[0] === 0x2002) return isPrivateIp(dotted(g[1], g[2]));
+    return (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff80) === 0xfe80 || (g[0] & 0xff00) === 0xff00;
   }
   return true; // not an IP at all: refuse
 }
