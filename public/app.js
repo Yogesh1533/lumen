@@ -44,7 +44,8 @@ const hooks = {
   onRender: null,      // () after the messages are re-rendered
   onToolsRender: null, // () after the list of MCP servers is re-rendered
   onChatsRender: null, // () after the list of chats has been rendered
-  onPersist: null,     // (chatId) after a chat was saved
+  onPersist: null,     // (chatId, chat) after a chat was saved — not always the open one
+  onCopy: null,        // async (chat, fromId) after a chat became a separate copy (see persist)
   beforeOpenChat: null,// (id) => false to refuse to open that chat
   onPalette: null,     // (items, chats) => items (the command palette)
   toolServer: null,    // (srv) => false to keep the tools of that server from the model
@@ -66,16 +67,19 @@ const api = async (path, opts = {}) => {
     headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}));
+    throw Object.assign(new Error(body.error || r.statusText), { status: r.status, body });
+  }
   // An earlier change is not on the disk (a full disk, for example): say so, not only in the log.
   const unsaved = r.headers.get('x-lumen-unsaved');
   if (unsaved && Date.now() - (api.warned || 0) > 15000) { api.warned = Date.now(); toast('Not saved to the disk: ' + decodeURIComponent(unsaved)); }
   return r.json();
 };
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function toast(msg) {
+function toast(msg, ms = 1800) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 1800);
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms);
 }
 const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem('lumen.' + k); localStorage.setItem('lumen.' + k, v); } catch { return null; } };
 
@@ -880,11 +884,11 @@ function finishFork(spec, newHead) {
   spec.fk.tails.push(null); spec.fk.cur = spec.fk.tails.length - 1;
   newHead.fk = spec.fk;
 }
-function undoFork(spec) {
+function undoFork(spec, messages = state.chat.messages) {
   const { fk } = spec;
   if (fk.cur !== spec.cur) { fk.tails.pop(); fk.cur = spec.cur; fk.tails[fk.cur] = null; }
   spec.tail[0].fk = fk;
-  state.chat.messages.push(...spec.tail);
+  messages.push(...spec.tail);
 }
 function switchBranch(i, d) {
   const msgs = state.chat.messages, fk = msgs[i].fk, j = fk ? fk.cur + d : -1;
@@ -893,7 +897,7 @@ function switchBranch(i, d) {
   fk.tails[fk.cur] = tail;
   const next = fk.tails[j]; fk.tails[j] = null; fk.cur = j;
   msgs.length = i; msgs.push(...next); msgs[i].fk = fk;
-  closeArtifact(); renderAll(); persist();
+  closeArtifact(); renderAll(); saveChat();
 }
 function startEdit(el, m) {
   const c = el.querySelector('.content');
@@ -919,6 +923,7 @@ function renderAll() {
   state.chat.messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
   document.body.classList.toggle('chatting', state.chat.messages.length > 0);
   box.scrollTop = box.scrollHeight;
+  ctxNote();
   if (hooks.onRender) hooks.onRender();
 }
 function renderSidebar() {
@@ -960,13 +965,33 @@ async function refreshChats() {
 
 // ---- chat lifecycle ------------------------------------------------------
 // Ollama silently drops the *start* of an over-long prompt (our system prompt!), so grow num_ctx to fit.
+// A larger context length that the user sets in Controls is used as it is.
+const AUTO_CTX = 32768;
 function settings(promptChars = 0) {
   const need = Math.ceil((promptChars / 3.5 + 1024) / 1024) * 1024;
-  const o = { temperature: +$('#temperature').value, top_p: +$('#topP').value, num_ctx: Math.min(Math.max(+$('#numCtx').value || 4096, need), 32768) };
+  const o = { temperature: +$('#temperature').value, top_p: +$('#topP').value, num_ctx: Math.max(+$('#numCtx').value || 4096, Math.min(need, AUTO_CTX)) };
   if ($('#numPredict').value) o.num_predict = +$('#numPredict').value;
   return o;
 }
+// A chat that is longer than the model can take loses its beginning without an error:
+// say so while such a chat is open.
+function ctxNote() {
+  const box = $('#ctxNote'), c = state.chat;
+  if (!box || !c) return;
+  const chars = c.messages.reduce((n, m) => n + (m.content || '').length + (m.attachments || []).reduce((k, a) => k + (a.kind === 'text' ? a.text.length : 0), 0)
+    + (m.toolCalls || []).reduce((k, t) => k + (t.result || '').length, 0), 0) + knowledgeChars(state.projectData) + (c.system || '').length;
+  const need = Math.ceil(chars / 3.5) + 1024, m = state.models.find((x) => x.id === $('#modelSelect').value);
+  const room = m && m.provider ? AUTO_CTX : Math.max(+$('#numCtx').value || 0, AUTO_CTX);
+  box.hidden = need <= room;
+  if (box.hidden) return;
+  const k = Math.round(need / 1000);
+  box.textContent = m && m.provider
+    ? `This chat is about ${k}k tokens. If answers forget the beginning, raise the context length of the model in ${m.provider}, or start a new chat.`
+    : `This chat is about ${k}k tokens, more than the ${Math.round(room / 1024)}k Lumen gives the model: the beginning is dropped. Start a new chat, or raise “Context length” in Controls.`;
+}
+let openSeq = 0;   // the last chat the user asked for wins, whichever answer comes first
 function newChat() {
+  openSeq++;
   if (state.streaming) state.streaming.abort();
   if (state.toolsBusy) cancelTools();
   closeArtifact();
@@ -976,10 +1001,17 @@ function newChat() {
 }
 async function openChat(id) {
   if (hooks.beforeOpenChat && hooks.beforeOpenChat(id) === false) return;
+  const cur = state.chat, seq = ++openSeq;
+  if (cur && cur.id === id) {
+    if (state.streaming || state.toolsBusy) return;   // it is open and at work: a click on it stops nothing
+    await pendingSave(cur);
+  }
   if (state.streaming) state.streaming.abort();
   if (state.toolsBusy) cancelTools();
   closeArtifact();
-  state.chat = await api('/chats/' + id);
+  const chat = await api('/chats/' + id);
+  if (seq !== openSeq) return;
+  state.chat = chat;
   for (const m of state.chat.messages) for (const tc of m.toolCalls || []) if (['queued', 'awaiting', 'running'].includes(tc.status)) { tc.status = 'error'; tc.result = tc.result || 'Interrupted before it finished.'; }
   if ((state.chat.project || null) !== state.project) { await setProject(state.chat.project || null); refreshChats(); }
   if (state.chat.model) $('#modelSelect').value = state.chat.model;
@@ -988,20 +1020,79 @@ async function openChat(id) {
   if (hooks.onOpenChat) hooks.onOpenChat(state.chat);
   renderAll(); renderSidebar();
 }
-async function persist() {
-  const c = state.chat;
-  if (state.temp) return;
-  if (!c.id) {
-    const first = c.messages.find((m) => m.role === 'user');
-    c.title = first ? (first.content || (first.attachments && first.attachments[0].name) || 'New Chat').replace(/\s+/g, ' ').slice(0, 48) : 'New Chat';
-    const made = await api('/chats', { method: 'POST', body: { title: c.title, model: c.model, system: c.system, style: c.style, project: c.project, messages: c.messages } });
-    c.id = made.id;
-  } else {
-    await api('/chats/' + c.id, { method: 'PUT', body: { messages: c.messages, model: c.model, system: c.system, style: c.style } });
-  }
-  refreshChats();
-  if (hooks.onPersist) hooks.onPersist(state.chat.id);
+// ---- saving ----
+// A chat is saved as a whole. The saves of one chat go one after the other (a new chat gets
+// its id from the first one), and each belongs to its chat, whatever chat is open by then.
+const saveQueue = new WeakMap();
+const pendingSave = (c) => (saveQueue.get(c) || Promise.resolve()).catch(() => {});
+function persist(c = state.chat) {
+  if (state.temp) return Promise.resolve();
+  const run = pendingSave(c).then(() => saveNow(c));
+  saveQueue.set(c, run);
+  return run;
 }
+// The same, with the error shown. Resolves with true when the chat is on the disk.
+const saveChat = (c = state.chat) => persist(c).then(() => true, (e) => { if (state.chat === c) toast('Save failed: ' + e.message, 6000); return false; });
+async function saveNow(c) {
+  let messages = c.messages;
+  const last = messages.at(-1);
+  if (last && last.role === 'assistant' && !last.content && !last.thinking && !last.error && !last.toolCalls) {
+    // The answer has not begun. When it is a new version of an older answer it carries the
+    // other versions: the disk still has them as they were, so there is nothing to save.
+    if (last.fk) return;
+    messages = messages.slice(0, -1);
+  }
+  const body = () => ({ model: c.model, system: c.system, style: c.style, messages });
+  if (!c.id) {
+    if (!messages.length) return;
+    const first = messages.find((m) => m.role === 'user');
+    c.title = first ? (first.content || (first.attachments && first.attachments[0].name) || 'New Chat').replace(/\s+/g, ' ').slice(0, 48) : 'New Chat';
+    const made = await api('/chats', { method: 'POST', body: { title: c.title, project: c.project, ...body() } });
+    c.id = made.id; c.rev = made.rev;
+  } else {
+    // The ids of the saves whose answer never came: one of them may have arrived all the same.
+    const tries = c._tries || (c._tries = []);
+    const put = async () => { const saveId = crypto.randomUUID(); tries.push(saveId); c.rev = (await api('/chats/' + c.id, { method: 'PUT', body: { ...body(), rev: c.rev || 0, saveId } })).rev; };
+    try { await put(); } catch (e) {
+      if (e.status !== 409) throw e;
+      if (tries.includes(e.body.saveId)) { c.rev = e.body.rev; await put(); } else await saveCopy(c, body(), e.body.title);
+    }
+    c._tries = [];
+  }
+  refreshChats().catch(() => {});
+  if (hooks.onPersist) hooks.onPersist(c.id, c);
+}
+// Another window or device saved this chat in the meantime. Both versions are kept: the
+// one of this window becomes a chat of its own.
+async function saveCopy(c, body, title) {
+  const from = c.id;
+  title = String(title || c.title || 'Chat').slice(0, 60) + ' (copy)';
+  const made = await api('/chats', { method: 'POST', body: { title, project: c.project, ...body } });
+  c.id = made.id; c.rev = made.rev; c.title = title; c.titled = true;
+  await api('/chats/' + c.id, { method: 'PUT', body: { title, titled: true } }).catch(() => {});
+  if (hooks.onCopy) await hooks.onCopy(c, from);
+  toast('This chat was also changed on another device or window. Your version is kept as a separate chat: ' + title, 9000);
+}
+// True when another window or device has saved this chat since it was opened here. The
+// newer version is opened then (what is typed in the message box stays).
+async function catchUp() {
+  const c = state.chat;
+  if (!c || !c.id || state.temp || state.streaming || state.toolsBusy || document.querySelector('.editbox')) return false;
+  await pendingSave(c);
+  let head;
+  try { head = await api('/chats/' + c.id + '?head=1'); } catch { return false; }
+  if (state.chat !== c || state.streaming || state.toolsBusy || (head.rev || 0) === (c.rev || 0) || (c._tries || []).length) return false;
+  await openChat(c.id);
+  return true;
+}
+let caughtUp = 0;
+function onFront() {
+  if (document.hidden || Date.now() - caughtUp < 1500) return;
+  caughtUp = Date.now();
+  catchUp().then((yes) => { if (yes) toast('Updated: this chat has newer messages from another device or window', 4000); }).catch(() => {});
+}
+window.addEventListener('focus', onFront);
+document.addEventListener('visibilitychange', onFront);
 
 function setBusy(b) {
   $('#sendBtn').hidden = b; $('#stopBtn').hidden = !b;
@@ -1009,15 +1100,15 @@ function setBusy(b) {
 }
 
 async function generate(fork, model) {
-  const c = state.chat;
+  const c = state.chat, shown = () => state.chat === c;
   c.model = $('#modelSelect').value; c.system = $('#systemPrompt').value.trim();
   // A retry with another model keeps the chat's model but answers this one message with `model`.
   const useModel = model || c.model;
   // Only the call that opens the branch may finish or undo it — a follow-up answer that
   // follows a tool call continues the same branch.
   const ownsFork = !!(fork && !fork.finished);
-  if (!useModel) { if (ownsFork) { undoFork(fork); renderAll(); } return toast('No model selected — is Ollama running?'); }
-  if (hooks.beforeGenerate && (await hooks.beforeGenerate(useModel, c)) === false) { if (ownsFork) { undoFork(fork); renderAll(); } return; }
+  if (!useModel) { if (ownsFork) { undoFork(fork, c.messages); renderAll(); } toast('No model selected — is Ollama running?', 4000); return false; }
+  if (hooks.beforeGenerate && ((await hooks.beforeGenerate(useModel, c)) === false || !shown())) { if (ownsFork) { undoFork(fork, c.messages); renderAll(); } return false; }
   const reply = { role: 'assistant', content: '', model: useModel, t: Date.now() };
   c.messages.push(reply);
   if (ownsFork) { finishFork(fork, reply); fork.finished = true; }
@@ -1033,6 +1124,7 @@ async function generate(fork, model) {
   const wire = c.messages.slice(0, -1).flatMap(toOllama);
   const ac = state.streaming = new AbortController();
   setBusy(true);
+  saveChat(c);   // the message is safe before the answer is there
   const t0 = performance.now(); let tokens = 0;
   try {
     const r = await fetch('/api/chat', {
@@ -1076,47 +1168,69 @@ async function generate(fork, model) {
   } catch (e) {
     if (e.name !== 'AbortError') reply.error = String(e.message || e);
   }
-  state.streaming = null; setBusy(false);
+  // The user may be in another chat by now: only the chat of this turn is touched below.
+  if (state.streaming === ac) { state.streaming = null; setBusy(false); }
   if (reply.toolCalls && (reply.error || ac.signal.aborted)) delete reply.toolCalls; // never run tools from a failed/stopped turn
-  if (!reply.content && !reply.error && !reply.thinking && !reply.toolCalls) { c.messages.pop(); if (ownsFork) undoFork(fork); }
+  if (!reply.content && !reply.error && !reply.thinking && !reply.toolCalls) { c.messages.pop(); if (ownsFork) undoFork(fork, c.messages); }
   if (reply.thinking && reply.thinkMs == null && thinkT0.has(reply)) reply.thinkMs = Math.round(performance.now() - thinkT0.get(reply));
   paint(el, reply, false);
-  renderAll();
+  if (shown()) renderAll();
   if (reply.toolCalls) {
     const go = await runToolCalls(c, reply);
-    await persist().catch(() => {});
+    await saveChat(c);
     // The follow-up answer belongs to the same branch and the same model as the answer
     // that asked for the tool — a retry with another model must not fall back to the
     // chat's model here.
-    if (go) return generate(fork, useModel);
+    if (go && shown()) { await generate(fork, useModel); return; }
   }
-  if (!reply.error) maybeAutoOpenArtifact();
-  if (reply.stats && reply.stats.eval_count) {
+  if (!reply.error && shown()) maybeAutoOpenArtifact();
+  if (!shown()) { /* the status line belongs to the other chat */ }
+  else if (reply.stats && reply.stats.eval_count) {
     const secs = reply.stats.eval_duration / 1e9; // Ollama reports nanoseconds
     const tps = secs > 0 ? (reply.stats.eval_count / secs).toFixed(1) : '0';
     $('#status').textContent = `${tps} tok/s · ${reply.stats.eval_count} tokens · ${(reply.stats.total_duration / 1e9).toFixed(1)}s`;
   } else if (tokens) $('#status').textContent = `${tokens} chunks in ${((performance.now() - t0) / 1000).toFixed(1)}s`;
   if (hooks.onReply) hooks.onReply(reply, c);
-  persist().then(() => { if (c.id && !c.titled && reply.content && !state.temp) autoTitle(c, reply); }).catch((e) => toast('Save failed: ' + e.message));
+  saveChat(c).then((saved) => { if (saved && shown() && c.id && !c.titled && reply.content && !state.temp) autoTitle(c, reply); });
 }
 
 async function send(text) {
   text = text.trim();
-  if ((!text && !state.pending.length) || state.streaming || state.toolsBusy) return;
-  await state.ready; // model list may still be loading right after page load
-  if (state.processing) return toast('Still reading attachments…');
-  const atts = state.pending;
-  const model = state.models.find((m) => m.id === $('#modelSelect').value);
-  if (atts.some((a) => a.kind === 'image') && model && !model.caps.includes('vision'))
-    return toast(`${model.id} can't see images — pick a vision-capable model`);
-  const fact = rememberRequest(text);
-  if (fact) await addMemory(fact);
-  const msg = { role: 'user', content: text };
-  if (atts.length) msg.attachments = atts;
-  state.chat.messages.push(msg);
-  state.pending = []; renderChips();
-  $('#input').value = ''; autosize();
-  await generate();
+  if ((!text && !state.pending.length) || state.streaming || state.toolsBusy || state.sending) return;
+  let c, msg, atts;
+  state.sending = true;
+  try {
+    await state.ready; // model list may still be loading right after page load
+    if (state.processing) return toast('Still reading attachments…');
+    c = state.chat;
+    // Never answer an old version of the chat: show the newer one first.
+    if (await catchUp()) {
+      if (!$('#input').value) { $('#input').value = text; autosize(); }
+      return toast('This chat has newer messages from another device or window. Read them, then send again.', 7000);
+    }
+    if (state.chat !== c) return;
+    atts = state.pending;
+    const model = state.models.find((m) => m.id === $('#modelSelect').value);
+    if (atts.some((a) => a.kind === 'image') && model && !model.caps.includes('vision'))
+      return toast(`${model.id} can't see images — pick a vision-capable model`);
+    const fact = model && rememberRequest(text);
+    if (fact) await addMemory(fact);
+    if (state.chat !== c) return;
+    msg = { role: 'user', content: text };
+    if (atts.length) msg.attachments = atts;
+    openSeq++;   // a chat that is still being opened must not replace this one now
+    c.messages.push(msg);
+    state.pending = []; renderChips();
+    if ($('#input').value.trim() === text) { $('#input').value = ''; autosize(); }
+  } finally { state.sending = false; }
+  if ((await generate()) !== false) return;
+  // Nothing was sent (no model, or no consent): the message goes back into the box.
+  const i = c.messages.indexOf(msg);
+  if (i >= 0) c.messages.splice(i, 1);
+  if (state.chat !== c) return;
+  if (!$('#input').value) { $('#input').value = text; autosize(); }
+  if (!state.pending.length) { state.pending = atts; renderChips(); }
+  renderAll();
 }
 
 // ---- events --------------------------------------------------------------
@@ -1148,7 +1262,8 @@ function updateThinkUI() {
 }
 $('#thinkToggle').checked = pref('think') !== '0';
 $('#thinkToggle').onchange = (e) => pref('think', e.target.checked ? '1' : '0');
-$('#modelSelect').onchange = () => { updateThinkUI(); state.chat.model = $('#modelSelect').value; pref('model', state.chat.model); };
+$('#numCtx').addEventListener('change', ctxNote);
+$('#modelSelect').onchange = () => { updateThinkUI(); ctxNote(); state.chat.model = $('#modelSelect').value; pref('model', state.chat.model); };
 $('#systemPrompt').onchange = () => { state.chat.system = $('#systemPrompt').value; };
 $('#controlsBtn').onclick = () => { $('#controls').hidden = !$('#controls').hidden; };
 $('#closeControls').onclick = () => { $('#controls').hidden = true; };
@@ -1177,7 +1292,7 @@ $('#messages').addEventListener('click', async (e) => {
   if (act === 'copy') { await navigator.clipboard.writeText(m.content); toast('Copied'); }
   else if (act === 'del') {
     if (m.fk && m.fk.tails.length > 1 && !confirm('This message has other versions. Delete them all?')) return;
-    state.chat.messages.splice(idx, 1); renderAll(); persist();
+    state.chat.messages.splice(idx, 1); renderAll(); saveChat();
   }
   else if (act === 'edit') startEdit(btn.closest('.msg'), m);
   else if (act === 'mem') { if (state.temp) toast('Temporary chats do not use memory'); else await addMemory(m.content); }
@@ -1187,8 +1302,15 @@ $('#messages').addEventListener('click', async (e) => {
     if (!text && !(m.attachments || []).length) return;
     const spec = beginFork(idx), nm = { role: 'user', content: text };
     if (m.attachments) nm.attachments = m.attachments;
-    state.chat.messages.push(nm); finishFork(spec, nm);
-    renderAll(); await generate();
+    const c = state.chat;
+    c.messages.push(nm); finishFork(spec, nm);
+    renderAll();
+    if ((await generate()) === false && state.chat === c) {
+      // Nothing was sent: the old version is back, and the new text is still in the editor.
+      c.messages.length = idx; undoFork(spec, c.messages); renderAll();
+      const el = $('#messages').children[idx];
+      startEdit(el, m); el.querySelector('.editbox').value = text;
+    }
   }
   else if (act === 'regen') { const spec = beginFork(idx); await generate(spec); }
   else if (act === 'vprev') switchBranch(idx, -1);

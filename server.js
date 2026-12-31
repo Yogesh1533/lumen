@@ -825,8 +825,8 @@ async function api(req, res, url) {
       if (m === 'GET') return send(res, 200, workspace.changes(sid));
       if (parts[3] === 'revert' && m === 'POST') {
         const b = await readBody(req);
-        try { return send(res, 200, { reverted: workspace.revert(sid, b.path || null, W.folders), changes: workspace.changes(sid) }); }
-        catch (e) { return send(res, 400, { error: String(e.message || e) }); }
+        try { return send(res, 200, { reverted: workspace.revert(sid, b.path || null, W.folders, { force: b.force === true }), changes: workspace.changes(sid) }); }
+        catch (e) { if (e.edited) return send(res, 409, { error: e.message, edited: e.edited }); return send(res, 400, { error: String(e.message || e) }); }
       }
     }
     if (sub === 'runs' && parts[2]) {
@@ -1177,7 +1177,7 @@ async function api(req, res, url) {
       // so two chats made in the same millisecond never tie.
       const now = nowStamp();
       const c = { id: crypto.randomUUID(), title: b.title || 'New Chat', model: b.model || '',
-        system: b.system || '', style: b.style || '', project: projects[b.project] ? b.project : null, pinned: false, created: now, updated: now, messages: b.messages || [] };
+        system: b.system || '', style: b.style || '', project: projects[b.project] ? b.project : null, pinned: false, created: now, updated: now, rev: 1, messages: b.messages || [] };
       chats[c.id] = c;
       const error = await save();
       // The page does not get an id for it and will try again: do not keep a second copy.
@@ -1190,9 +1190,19 @@ async function api(req, res, url) {
         'Content-Disposition': 'attachment; filename="lumen-chats.json"' });
       return res.end(JSON.stringify(Object.values(chats), null, 2));
     }
-    if (id && m === 'GET') return send(res, 200, chats[id]);
+    // `?head=1`: everything but the messages (a page asks whether its copy is still the newest).
+    if (id && m === 'GET') return send(res, 200, url.searchParams.get('head') ? summary(chats[id]) : chats[id]);
     if (id && m === 'PUT') {
       const b = await readBody(req);
+      if (!chats[id]) return send(res, 404, { error: 'not found' });   // deleted while the body arrived
+      // A page saves the whole list of messages, and says which version (`rev`) it started
+      // from. When another window or device saved in between, its messages would be lost.
+      if ('messages' in b) {
+        const { rev = 0, saveId = null, title } = chats[id];
+        if (b.rev !== undefined && b.rev !== rev) return send(res, 409, { error: 'This chat was changed in another window', conflict: true, rev, saveId, title });
+        chats[id].rev = rev + 1;
+        chats[id].saveId = typeof b.saveId === 'string' ? b.saveId.slice(0, 64) : null;
+      }
       for (const k of ['title', 'model', 'system', 'pinned', 'messages', 'titled', 'style']) if (k in b) chats[id][k] = b[k];
       if ('project' in b) chats[id].project = projects[b.project] ? b.project : null;
       const c = chats[id];

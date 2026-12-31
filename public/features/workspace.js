@@ -80,7 +80,7 @@ $('#wsMode').onchange = wsSaveCfg;
 function wsAdopt(c) {
   if (c._wsAdopting) return c._wsAdopting;
   if (!c.id || !c._wsSid) return Promise.resolve();
-  const cfg = c._wsCfg || wsState.cfg;
+  const cfg = c._wsCfg || (c === state.chat ? wsState.cfg : null);
   delete c._wsSid;
   c._wsAdopting = (async () => {
     if (cfg && cfg.folder) {
@@ -106,7 +106,8 @@ const wsPrevPolicy = hooks.toolPolicy;
 hooks.toolPolicy = async (call, c) => {
   if (call.server !== 'workspace') return wsPrevPolicy ? wsPrevPolicy(call, c) : null;
   // A new chat is saved first, so its changes are kept under its own id.
-  if (!c.id && !state.temp && c === state.chat) { await persist(); await wsAdopt(c); }
+  if (!c.id && !state.temp) await persist(c);
+  await wsAdopt(c);
   const session = wsSid(c);
   const r = await api('/workspace/preview', { method: 'POST', body: { session, tool: call.tool, arguments: call.arguments } });
   if (r.error) return { error: r.error };
@@ -178,7 +179,14 @@ hooks.onOpenChat = (chat) => { if (wsPrevOpen) wsPrevOpen(chat); wsLoadChat(); }
 const wsPrevNew = hooks.onNewChat;
 hooks.onNewChat = () => { if (wsPrevNew) wsPrevNew(); wsLoadChat(); };
 const wsPrevPersist = hooks.onPersist;
-hooks.onPersist = (id) => { if (wsPrevPersist) wsPrevPersist(id); wsAdopt(state.chat); };
+hooks.onPersist = (id, c) => { if (wsPrevPersist) wsPrevPersist(id, c); wsAdopt(c || state.chat); };
+// A chat that became a copy of its own keeps the folder and the mode.
+hooks.onCopy = async (c, from) => {
+  try {
+    const cfg = await api('/workspace/session/' + from);
+    if (cfg.folder) await api('/workspace/session/' + c.id, { method: 'PUT', body: { folder: cfg.folder, mode: cfg.mode } });
+  } catch (e) { /* the user can pick the folder again */ }
+};
 
 // ---- the Changes pane -----------------------------------------------------------
 function wsDiffHTML(text) {
@@ -202,7 +210,7 @@ async function wsRefreshChanges() {
   for (const f of list) {
     const d = document.createElement('div');
     d.className = 'wsfile'; d.dataset.path = f.path;
-    const what = !f.changed ? 'unchanged' : !f.existed ? 'new file' : !f.exists ? 'deleted' : 'changed';
+    const what = (!f.changed ? 'unchanged' : !f.existed ? 'new file' : !f.exists ? 'deleted' : 'changed') + (f.edited ? ' · edited again after the model' : '');
     d.innerHTML = `<div class="wh"><b title="${esc(f.path)}">${esc(f.rel)}</b><span class="sub">${what}</span><button type="button" class="ghost" data-a="rv">Revert</button></div>
       ${f.diff ? `<pre class="diff">${wsDiffHTML(f.diff)}</pre>` : ''}`;
     d.querySelector('[data-a=rv]').onclick = () => wsRevert(f.path);
@@ -213,8 +221,15 @@ async function wsRefreshChanges() {
 async function wsRevert(p) {
   const msg = p ? 'Put this file back the way it was before this chat changed it?' : 'Put every file back the way it was before this chat changed it?';
   if (!confirm(msg)) return;
-  try { await api('/workspace/changes/' + wsSid() + '/revert', { method: 'POST', body: p ? { path: p } : {} }); toast(p ? 'File reverted' : 'All files reverted'); }
-  catch (e) { toast(e.message); }
+  const sid = wsSid(), revert = (force) => api('/workspace/changes/' + sid + '/revert', { method: 'POST', body: { ...(p ? { path: p } : {}), ...(force ? { force: true } : {}) } });
+  try {
+    try { await revert(false); } catch (e) {
+      if (!e.body || !e.body.edited) throw e;
+      if (!confirm(`These files were changed again after the model's last edit, by you or by a command:\n\n${e.body.edited.join('\n')}\n\nReverting throws those later changes away too. Revert anyway?`)) return;
+      await revert(true);
+    }
+    toast(p ? 'File reverted' : 'All files reverted');
+  } catch (e) { toast(e.message); }
   wsRefreshChanges();
 }
 $('#wsRevertAll').onclick = () => wsRevert(null);

@@ -124,7 +124,7 @@ hooks.onChatsRender = () => {
   if (changed && svPeerRefresh === 0) svQueueSync(null, true);
   if (isEmbed) svFillPicker();
 };
-hooks.onPersist = (chatId) => {
+hooks.onPersist = (chatId) => {   // (the chat that was saved; it need not be the open one)
   if (chatId) svQueueSync(chatId, false);
   // The chat of this window may have just got its id: a new chat gets one when it is
   // saved for the first time, and no openChat is called then. The other windows must

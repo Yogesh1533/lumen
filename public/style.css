@@ -97,6 +97,9 @@ body.chatting #welcome { display: none; }
 .send { width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--accent-fg); font-weight: 700; padding: 0; flex: none; }
 .send[hidden] { display: none; }
 .send:disabled { opacity: .4; cursor: default; }
+.ctxnote { max-width: 780px; margin: 0 auto 6px; font-size: 12px; color: var(--warn, #b45309); text-align: center; }
+:root[data-theme="dark"] .ctxnote { color: #fbbf24; }
+.ctxnote[hidden] { display: none; }
 .hint { max-width: 780px; margin: 6px auto 0; font-size: 12px; color: var(--muted); text-align: center; min-height: 18px; }
 #toast { position: fixed; bottom: 80px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 10px; opacity: 0; transition: .2s; pointer-events: none; z-index: 9; }
 #toast.show { opacity: 1; transform: translateX(-50%); }

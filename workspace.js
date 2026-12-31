@@ -375,6 +375,7 @@ class Workspace {
           if (tok && tok.fileHash !== (plan.old ? sha(plan.old) : 'none')) throw new Error('The file changed after you approved the change; nothing was written');
           this.snapshot(session, plan.r.abs, plan.old);
           writeContained(cfg.folder, plan.r.abs, plan.next);
+          this.wrote(session, plan.r.abs, plan.next);
           const stat = plan.diff.split('\n').filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l));
           return ok(`${plan.old ? 'Changed' : 'Created'} ${plan.r.rel} (+${stat.filter((l) => l[0] === '+').length} −${stat.filter((l) => l[0] === '-').length} lines)\n\n${plan.diff}`);
         }
@@ -406,6 +407,14 @@ class Workspace {
     idx.files.push({ path: abs, existed: !!old, snap, t: Date.now() });
     this.saveIndex(session, idx);
   }
+  // What the model wrote last: a file that is different now was changed by somebody else
+  // after it (the user in an editor, or a command), and a revert would take that away.
+  wrote(session, abs, data) {
+    const idx = this.index(session), f = idx.files.find((x) => x.path === abs);
+    if (!f) return;
+    f.wrote = sha(data);
+    this.saveIndex(session, idx);
+  }
   changes(session) {
     if (!validSession(session)) throw new Error('Bad session');
     const idx = this.index(session);
@@ -415,7 +424,7 @@ class Workspace {
       const a = orig ? orig.toString('utf8') : '', b = cur ? cur.toString('utf8') : '';
       const changed = !(f.existed ? cur && orig && cur.equals(orig) : !cur);
       const rel = this.relOf(session, f.path);
-      return { path: f.path, rel, existed: f.existed, exists: !!cur, changed,
+      return { path: f.path, rel, existed: f.existed, exists: !!cur, changed, edited: changed && editedSince(f, cur),
         diff: changed ? Diff.createTwoFilesPatch(f.existed ? 'a/' + rel : '/dev/null', cur ? 'b/' + rel : '/dev/null', a, b, '', '', { context: 3 }) : '' };
     });
   }
@@ -426,11 +435,20 @@ class Workspace {
   }
   // Put the original back (or remove the file that did not exist). The file must still
   // be inside a trusted folder and must not have become a symbolic link.
-  revert(session, abs, trusted) {
+  // Files that were edited after the model's last write are only reverted with `force`;
+  // without it nothing at all is touched.
+  revert(session, abs, trusted, { force = false } = {}) {
     if (!validSession(session)) throw new Error('Bad session');
     const idx = this.index(session);
     const todo = abs ? idx.files.filter((f) => f.path === abs) : idx.files.slice();
     if (abs && !todo.length) throw new Error('That file has no recorded change');
+    if (!force) {
+      const edited = todo.filter((f) => {
+        const cur = readMaybe(f.path), orig = f.snap ? readMaybe(path.join(this.changesDir, session, f.snap)) : null;
+        return editedSince(f, cur) && !(cur && orig && cur.equals(orig));
+      }).map((f) => this.relOf(session, f.path));
+      if (edited.length) throw Object.assign(new Error(`Changed again after the model's last edit: ${edited.join(', ')}`), { edited });
+    }
     const done = [];
     for (const f of todo) {
       const root = (trusted || []).find((t) => { try { return inside(f.path, fs.realpathSync(t)); } catch { return false; } });
@@ -543,6 +561,7 @@ function scrubEnv(env) {
   return out;
 }
 
+const editedSince = (f, cur) => !!(f.wrote && cur && sha(cur) !== f.wrote);
 const ok = (text) => ({ isError: false, text });
 const validSession = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(s);
 

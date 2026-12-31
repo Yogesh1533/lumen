@@ -323,7 +323,7 @@ function keepCompare(which) {
     finishFork(spec, msg);
   } else c.messages.push(msg);
   renderAll();
-  persist();
+  saveChat(c);
   $('#compareDlg').close();
   toast('Kept the answer from ' + model);
 }
@@ -482,15 +482,19 @@ state.ready.then(async () => {
     chatTabs.active = savedTabs.active || (chatTabs.list[0] && chatTabs.list[0].key) || null;
     renderTabs();
   }
+  // A message that was sent while Lumen was still starting wins: the chat it is in stays.
+  const taken = () => !!(state.sending || state.streaming || (state.chat && state.chat.messages.length));
+  const back = async (id) => { if (!taken()) await openChat(id); openTab(state.chat); };
+  if (taken()) return openTab(state.chat);
   if (pref('contLast') === '1') {
     try {
       const list = await api('/chats');
       // The chat list is sorted with pinned chats first, so "the last chat" is the
       // most recently updated one — not simply the first entry.
       const recent = list.reduce((a, b) => ((b.updated || 0) > (a.updated || 0) ? b : a), list[0]);
-      if (recent) { await openChat(recent.id); return; }
+      if (recent) { await back(recent.id); return; }
     } catch { /* fall back to the restored tab */ }
   }
   const active = chatTabs.list.find((t) => t.key === chatTabs.active);
-  if (active) { if (active.id) await openChat(active.id); else newChat(); }
+  if (active) { if (active.id) await back(active.id); else if (!taken()) newChat(); }
 });

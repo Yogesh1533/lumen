@@ -115,7 +115,7 @@ async function launch(url, port, { extraArgs = [], width = 1400, height = 800, p
   const h = {
     cmd, ev, sleep, ctxs,
     shot: async (name) => fs.writeFileSync(`${T}/${name}.png`, Buffer.from((await cmd('Page.captureScreenshot', { format: 'png' })).result.data, 'base64')),
-    waitFor: async (expr, ms = 15000) => { for (let i = 0; i < ms / 250; i++) { if (await ev(expr)) return true; await sleep(250); } return false; },
+    waitFor: async (expr, ms = 15000) => { for (let i = 0; i < ms / 250; i++) { const v = await ev(expr); if (v && !/^(EXC|ERR) /.test(String(v))) return true; await sleep(250); } return false; },   // (a page that throws answers with a string)
     setFiles: async (selector, files) => {
       const doc = (await cmd('DOM.getDocument')).result.root.nodeId;
       const node = (await cmd('DOM.querySelector', { nodeId: doc, selector })).result.nodeId;

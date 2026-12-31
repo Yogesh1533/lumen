@@ -110,6 +110,8 @@ const FAKE_SPEECH = `
   const mkChat = (title) => ev(`fetch('/api/chats', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ title: ${JSON.stringify(title)} }) }).then(r => r.json()).then(c => c.id)`);
   const idA = await mkChat('Tab Alpha');
   const idB = await mkChat('Tab Beta');
+  ok('a chat that was started here has a tab of its own', (await ev(`chatTabs.list.some((t) => t.id && /papaya/i.test(t.title))`)) === true, await ev(`JSON.stringify(chatTabs.list)`));
+  await ev(`chatTabs.list = []; chatTabs.active = null; saveTabs(); renderTabs(); 1`);   // an empty strip for what follows
   await ev(`openChat(${JSON.stringify(idA)}); 1`); await sleep(700);
   ok('opening a chat opens a tab', (await ev(`chatTabs.list.length`)) === 1 && (await ev(`chatTabs.list[0].id`)) === idA, await ev(`JSON.stringify(chatTabs.list)`));
   await ev(`openChat(${JSON.stringify(idB)}); 1`); await sleep(700);
