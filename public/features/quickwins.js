@@ -405,7 +405,8 @@ function renderTabs() {
   for (const t of chatTabs.list) {
     const el = document.createElement('div');
     el.className = 'tab' + (t.key === chatTabs.active ? ' on' : '');
-    el.innerHTML = `<span class="t">${esc(t.title || 'New Chat')}</span><button type="button" class="icon" title="Close tab">✕</button>`;
+    el.innerHTML = `<span class="t" role="button" tabindex="0"${t.key === chatTabs.active ? ' aria-current="true"' : ''}>${esc(t.title || 'New Chat')}</span><button type="button" class="icon" title="Close tab" aria-label="Close tab: ${esc(t.title || 'New Chat')}">✕</button>`;
+    el.querySelector('.t').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab(t); } };
     el.onclick = (e) => { if (e.target.closest('button')) closeTab(t); else switchTab(t); };
     list.appendChild(el);
   }

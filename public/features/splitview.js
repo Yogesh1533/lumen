@@ -339,6 +339,7 @@ if (isEmbed) {
     sel.title = 'The chat of this pane';
     sel.onchange = () => svSwitchChat(sel.value);
     head.insertBefore(sel, head.firstChild);
+    headerSizes.observe(sel);
   }
   // The pane claims the chat of its address before it opens it: the other windows
   // must not take it in the meantime.

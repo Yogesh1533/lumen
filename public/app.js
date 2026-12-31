@@ -213,7 +213,7 @@ $('#artDownload').onclick = () => {
   const l = document.createElement('a'); l.href = url; l.download = `${artTitle(a).replace(/[^\w-]+/g, '-').toLowerCase()}.${ART_EXT[a.lang]}`;
   l.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#artifact').hidden && !state.streaming && !state.toolsBusy) closeArtifact(); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#artifact').hidden && !state.streaming && !state.toolsBusy && !document.querySelector('[popover]:popover-open')) closeArtifact(); });
 
 
 // ---- projects ------------------------------------------------------------
@@ -253,17 +253,21 @@ function fullSystem(chatSystem) {
 }
 async function loadProjects() { state.projects = await api('/projects'); renderProjects(); }
 function renderProjects() {
-  const box = $('#projects'); box.innerHTML = '';
+  const box = $('#projects'), keepFocus = focusKeeper(box);
+  box.innerHTML = '';
   for (const p of state.projects) {
     const d = document.createElement('div');
+    d.dataset.id = p.id;
     d.className = 'proj' + (p.id === state.project ? ' active' : '');
-    d.innerHTML = `<span>📁</span><span class="t">${esc(p.name)}</span><span class="n">${p.files.length ? p.files.length + ' file' + (p.files.length > 1 ? 's' : '') : ''}</span><button type="button" title="Edit project">⚙</button>`;
-    d.onclick = (e) => { if (e.target.closest('button')) openProjectDialog(p.id); else selectProject(p.id === state.project ? null : p.id); };
+    d.innerHTML = `<span>📁</span><button type="button" class="t"${p.id === state.project ? ' aria-current="true"' : ''}>${esc(p.name)}</button><span class="n">${p.files.length ? p.files.length + ' file' + (p.files.length > 1 ? 's' : '') : ''}</span><button type="button" data-a="edit" title="Edit project" aria-label="Edit project ${esc(p.name)}">⚙</button>`;
+    d.onclick = (e) => { if (e.target.closest('[data-a=edit]')) openProjectDialog(p.id); else selectProject(p.id === state.project ? null : p.id); };
     box.appendChild(d);
   }
+  keepFocus();
   const cur = state.projects.find((p) => p.id === state.project);
   $('#projChip').hidden = !cur;
   if (cur) $('#projOpen').textContent = '📁 ' + cur.name;
+  fitHeader();
 }
 async function setProject(id) {
   // Set id and data together so a message can never go out with a project but without its knowledge.
@@ -460,6 +464,7 @@ function connectedServers() { return state.mcp.filter((x) => x.enabled && x.stat
 function updateToolsBtn() {
   const n = connectedServers().reduce((t, x) => t + x.tools.length, 0), b = $('#toolsBtn');
   b.classList.toggle('on', state.toolsOn && n > 0); b.dataset.n = n;
+  fitHeader();
 }
 // Ollama function names must be simple identifiers, so namespace them per server.
 function buildTools() {
@@ -507,7 +512,7 @@ async function runToolCalls(c, reply) {
   state.toolsBusy = true; state.stopTools = false; setBusy(true);
   const repaint = () => {
     const el = $('#messages').children[c.messages.indexOf(reply)];
-    if (el && state.chat === c) paint(el, reply, false);
+    if (el && state.chat === c) { paint(el, reply, false); if (view.follow) toEnd(); }
   };
   try {
     for (const call of reply.toolCalls) {
@@ -646,7 +651,21 @@ const SHORTCUTS = [
   [`${MOD}K`, 'Command palette'], [`${MOD}Shift+O`, 'New chat'], [`${MOD}B`, 'Toggle sidebar'],
   [`${MOD}/`, 'Keyboard shortcuts'], ['Enter / Shift+Enter', 'Send / new line'], ['Esc', 'Stop the reply, or close the artifact'],
 ];
-const toggleSideBar = () => $('#sidebar').classList.toggle('closed');
+// On a small screen the sidebar lies over the chat: it starts closed and closes again
+// after a choice.
+const smallScreen = matchMedia('(max-width: 760px)');
+function showSide(open) {
+  $('#sidebar').classList.toggle('closed', !open);
+  $('#openSide').setAttribute('aria-expanded', open); $('#toggleSide').setAttribute('aria-expanded', open);
+}
+const toggleSideBar = () => showSide($('#sidebar').classList.contains('closed'));
+const sideDone = () => { if (smallScreen.matches) showSide(false); };
+const forScreen = () => {
+  showSide(!smallScreen.matches);
+  $('#input').placeholder = smallScreen.matches ? 'Send a message…' : 'Send a message…  (Enter to send, Shift+Enter for newline)';
+};
+forScreen();
+smallScreen.addEventListener('change', forScreen);
 let palItems = [], palSel = 0;
 function buildPalette(chats) {
   const items = [], act = (label, hint, run) => items.push({ label, hint, run });
@@ -716,7 +735,7 @@ window.addEventListener('keydown', (e) => {
   else if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); toggleSideBar(); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); newChat(); }
   else if (mod && e.key === '/') { e.preventDefault(); openHelp(); }
-  else if (e.key === 'Escape' && (state.streaming || state.toolsBusy) && !document.querySelector('dialog[open]')) $('#stopBtn').click();
+  else if (e.key === 'Escape' && (state.streaming || state.toolsBusy) && !document.querySelector('dialog[open], [popover]:popover-open')) $('#stopBtn').click();
 });
 
 // ---- voice dictation (browser speech recognition) --------------------------
@@ -918,16 +937,50 @@ async function autoTitle(c, reply) {
   } catch { /* keep the fallback title */ }
 }
 
+// The view follows the end of the chat until the user scrolls up, and again when they are
+// back at the end (or press "Latest").
+const view = { chat: null, follow: true, top: 0 };
+const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+function toEnd() {
+  const box = $('#messages');
+  view.follow = true;
+  box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+  view.top = box.scrollTop;
+  $('#toEnd').hidden = true;
+}
+$('#messages').addEventListener('scroll', () => {
+  const box = $('#messages'), up = box.scrollTop < view.top - 1;
+  view.top = box.scrollTop;
+  if (atEnd(box)) view.follow = true; else if (up) view.follow = false;
+  $('#toEnd').hidden = view.follow;
+}, { passive: true });
+$('#toEnd').onclick = toEnd;
+
+// A list that is drawn again keeps the keyboard focus: on the same button of the same row,
+// or on the row that took its place.
+function focusKeeper(box) {
+  const el = document.activeElement, row = el && box.contains(el) ? el.closest('[data-id]') : null;
+  if (!row) return () => {};
+  const id = row.dataset.id, a = el.dataset.a, i = [...box.querySelectorAll('[data-id]')].indexOf(row);
+  return () => {
+    const rows = [...box.querySelectorAll('[data-id]')], same = rows.find((r) => r.dataset.id === id), r = same || rows[Math.min(i, rows.length - 1)];
+    if (r) ((same && a && r.querySelector(`[data-a="${a}"]`)) || r.querySelector('.t')).focus({ preventScroll: true });
+  };
+}
+
 function renderAll() {
-  const box = $('#messages'); box.innerHTML = '';
+  const box = $('#messages'), top = box.scrollTop;
+  if (view.chat !== state.chat) { view.chat = state.chat; view.follow = true; }
+  box.innerHTML = '';
   state.chat.messages.forEach((m, i) => box.appendChild(msgEl(m, i)));
   document.body.classList.toggle('chatting', state.chat.messages.length > 0);
-  box.scrollTop = box.scrollHeight;
+  if (view.follow) toEnd(); else { box.scrollTo({ top, behavior: 'instant' }); view.top = box.scrollTop; }
   ctxNote();
   if (hooks.onRender) hooks.onRender();
 }
 function renderSidebar() {
-  const list = $('#chatList'); list.innerHTML = '';
+  const list = $('#chatList'), keepFocus = focusKeeper(list);
+  list.innerHTML = '';
   const now = Date.now(), DAY = 864e5;
   let last = '';
   for (const c of state.chats) {
@@ -935,9 +988,10 @@ function renderSidebar() {
     if (g !== last) { list.insertAdjacentHTML('beforeend', `<div class="group">${g}</div>`); last = g; }
     const d = document.createElement('div');
     d.className = 'chat' + (state.chat && state.chat.id === c.id ? ' active' : '');
-    d.innerHTML = `<span class="t">${esc(c.title)}</span><span class="acts">
-      <button data-a="pin" title="Pin">${c.pinned ? '★' : '☆'}</button>
-      <button data-a="mv" title="Move to project">📁</button><button data-a="ren" title="Rename">✎</button><button data-a="del" title="Delete">✕</button></span>`;
+    d.dataset.id = c.id;
+    const act = (a, label, icon) => `<button type="button" data-a="${a}" title="${label}" aria-label="${label}: ${esc(c.title)}">${icon}</button>`;
+    d.innerHTML = `<button type="button" class="t"${d.classList.contains('active') ? ' aria-current="true"' : ''}>${esc(c.title)}</button><span class="acts">
+      ${act('pin', c.pinned ? 'Unpin' : 'Pin', c.pinned ? '★' : '☆')}${act('mv', 'Move to project', '📁')}${act('ren', 'Rename', '✎')}${act('del', 'Delete', '✕')}</span>`;
     d.onclick = async (e) => {
       const a = e.target.dataset.a;
       if (a === 'pin') { await api('/chats/' + c.id, { method: 'PUT', body: { pinned: !c.pinned } }); return refreshChats(); }
@@ -949,10 +1003,11 @@ function renderSidebar() {
         if (state.chat.id === c.id) newChat();
         return refreshChats();
       }
-      openChat(c.id);
+      openChat(c.id); sideDone();
     };
     list.appendChild(d);
   }
+  keepFocus();
 }
 async function refreshChats() {
   const q = $('#search').value.trim();
@@ -1109,6 +1164,8 @@ async function generate(fork, model) {
   const ownsFork = !!(fork && !fork.finished);
   if (!useModel) { if (ownsFork) { undoFork(fork, c.messages); renderAll(); } toast('No model selected — is Ollama running?', 4000); return false; }
   if (hooks.beforeGenerate && ((await hooks.beforeGenerate(useModel, c)) === false || !shown())) { if (ownsFork) { undoFork(fork, c.messages); renderAll(); } return false; }
+  // A new question is followed to its end; the next round of a tool call leaves the view alone.
+  if (ownsFork || (c.messages.at(-1) || {}).role === 'user') view.follow = true;
   const reply = { role: 'assistant', content: '', model: useModel, t: Date.now() };
   c.messages.push(reply);
   if (ownsFork) { finishFork(fork, reply); fork.finished = true; }
@@ -1135,7 +1192,7 @@ async function generate(fork, model) {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '', raf = 0;
-    const flush = () => { raf = 0; paint(el, reply, true); $('#messages').scrollTop = $('#messages').scrollHeight; };
+    const flush = () => { raf = 0; paint(el, reply, true); if (view.follow && shown()) toEnd(); };
     const onChunk = (j) => {
       if (j.error) throw new Error(j.error);
       if (j.message) {
@@ -1253,12 +1310,13 @@ $('#input').addEventListener('paste', (e) => {
   window.addEventListener('drop', (e) => { if (e.dataTransfer?.files.length) { e.preventDefault(); dz.classList.remove('drag'); addFiles([...e.dataTransfer.files]); } });
 }
 $('#stopBtn').onclick = () => { if (state.streaming) state.streaming.abort(); if (state.toolsBusy) cancelTools(); };
-$('#newChat').onclick = newChat;
+$('#newChat').onclick = () => { newChat(); sideDone(); };
 $('#search').addEventListener('input', () => { clearTimeout($('#search').t); $('#search').t = setTimeout(refreshChats, 200); });
 $('#tempToggle').onchange = (e) => { state.temp = e.target.checked; toast(state.temp ? 'Temporary chat: nothing will be saved' : 'Chats are saved again'); };
 function updateThinkUI() {
   const m = state.models.find((x) => x.id === $('#modelSelect').value);
   $('#thinkWrap').hidden = !(m && m.caps.includes('thinking'));
+  fitHeader();
 }
 $('#thinkToggle').checked = pref('think') !== '0';
 $('#thinkToggle').onchange = (e) => pref('think', e.target.checked ? '1' : '0');
@@ -1268,8 +1326,35 @@ $('#systemPrompt').onchange = () => { state.chat.system = $('#systemPrompt').val
 $('#controlsBtn').onclick = () => { $('#controls').hidden = !$('#controls').hidden; };
 $('#closeControls').onclick = () => { $('#controls').hidden = true; };
 for (const [id, out] of [['temperature', 'tempOut'], ['topP', 'topPOut']]) $('#' + id).oninput = (e) => { $('#' + out).textContent = e.target.value; };
-const toggleSide = () => $('#sidebar').classList.toggle('closed');
-$('#toggleSide').onclick = toggleSide; $('#openSide').onclick = toggleSide;
+$('#toggleSide').onclick = toggleSideBar; $('#openSide').onclick = toggleSideBar;
+// A tap next to the open sidebar closes it on a small screen.
+document.querySelector('main').addEventListener('click', (e) => { if (!e.target.closest('#openSide')) sideDone(); });
+
+// ---- the header ----
+// Rarely used buttons live in the "More" menu. Of the others, what does not fit moves in
+// there too, the least used first, and comes back when there is room.
+const headerExtras = ['controlsBtn', 'wsBtn', 'tempWrap', 'thinkWrap', 'styleSelect', 'toolsBtn', 'projChip'].map((id) => {
+  const el = document.getElementById(id), home = document.createComment(id);
+  el.before(home);
+  return { el, home };
+});
+function fitHeader() {
+  const head = document.querySelector('header'), menu = $('#moreMenu');
+  for (const x of headerExtras) if (x.el.parentNode === menu) x.home.after(x.el);
+  let first = menu.firstElementChild;
+  for (const x of headerExtras) {
+    if (head.scrollWidth <= head.clientWidth) break;
+    menu.insertBefore(x.el, first); first = x.el;
+  }
+}
+const headerSizes = new ResizeObserver(fitHeader);
+for (const el of [document.querySelector('header'), $('#modelSelect')]) headerSizes.observe(el);
+$('#moreMenu').addEventListener('beforetoggle', (e) => {
+  if (e.newState !== 'open') return;
+  const r = $('#moreBtn').getBoundingClientRect();
+  $('#moreMenu').style.top = r.bottom + 6 + 'px'; $('#moreMenu').style.right = Math.max(8, innerWidth - r.right) + 'px';
+});
+$('#moreMenu').addEventListener('click', (e) => { if (e.target.closest('button')) $('#moreMenu').hidePopover(); }, true);
 $('#exportBtn').onclick = () => { location.href = '/api/chats/export'; };
 $('#clearBtn').onclick = async () => { if (confirm('Delete ALL chats? This cannot be undone.')) { await api('/chats', { method: 'DELETE' }); newChat(); refreshChats(); } };
 $('#autoArt').checked = pref('autoArt') !== '0';

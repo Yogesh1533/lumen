@@ -1,7 +1,7 @@
 # Lumen roadmap and handoff
 
 Written so a fresh coding session can continue the project without the earlier conversation.
-Repo: `Yogesh1533/lumen` (private). Local checkout: `~/lumen`. The user's own copy runs on port **3100**; tests use **3101**.
+Repo: `Yogesh1533/lumen` (**public**: do not commit notes about open weaknesses, or anything personal). The user's own copy runs all the time on a Mac mini, on port **3100**, with its data outside the checkout (see `ops/README.md`); tests use **3101**.
 
 ## 1. Status
 
@@ -49,6 +49,11 @@ with one consent and a hard budget, AI-powered artifacts over a postMessage brid
 
 **All steps of the roadmap (1 to 15) are built.** What is left is listed under "Not covered" in the notes of each step and
 in section 6 (manual checks). The user asked for all of them to be run autonomously (build, test, merge, repeat).
+
+Steps 16 to 18 (after an audit of steps 1 to 15) are built and tested:
+- **16, data and access:** `store.js` (a damaged file is never replaced by an empty one, writes are flushed on exit, one server per data folder), backup and restore in `ops/`, approval cards that can be read in both themes, no network for artifacts, no secret files for the workspace tools.
+- **17, messages:** a chat is saved when a message is sent and every save belongs to its chat (`persist(c)`, a queue per chat). Chats carry a version (`rev`): a `PUT` with an old `rev` is a 409, and the page then keeps its version as a copy. `catchUp()` refreshes a stale window.
+- **18, layout and keyboard:** `fitHeader()` moves what does not fit into the More menu, `view.follow` decides whether the messages scroll with the answer, lists keep the keyboard focus (`focusKeeper`).
 
 ## 2. Orientation
 
@@ -631,7 +636,7 @@ Handoff notes:
 ## 6. Testing
 
 `tests/run.sh [steps...]` starts a throwaway server (port 3101, temp data dir) and `tests/fake-searxng.js`, then runs `tests/stepN-*.js` against Chrome over CDP (`tests/lib/cdplib.js`).
-Needs Chrome (or `CHROME=...`), Node 22+, and Ollama with a vision + tools + thinking model. Tests use the first model Lumen lists, which can be a **cloud** model; pin a local one with
+Steps 16 to 18 need Chrome only, no model. On Linux steps 6 and 12 each have checks that fail because of how `pgrep` and zombie processes work there. The rest needs Chrome (or `CHROME=...`), Node 22+, and Ollama with a vision + tools + thinking model. Tests use the first model Lumen lists, which can be a **cloud** model; pin a local one with
 `LUMEN_TEST_MODEL=gemma4:latest`. `tests/mcp-test-server.js` (stdio) and `tests/mcp-http-server.js` (Streamable HTTP) are tiny MCP servers for tool tests.
 
 Not covered by automated tests (say so in reports): real speech recognition, real global hotkeys/tray/notifications, launching `npm run app` as a visible window, a real Brave API key.

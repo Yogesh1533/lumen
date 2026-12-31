@@ -38,18 +38,23 @@
       <select id="styleSelect" aria-label="Response style" title="Response style"></select>
       <div class="spacer"></div>
       <label class="toggle" id="thinkWrap" title="Let reasoning models think before answering"><input type="checkbox" id="thinkToggle" checked> Thinking</label>
-      <label class="toggle" title="Temporary chats are not saved"><input type="checkbox" id="tempToggle"> Temporary</label>
-      <button id="skillsBtn" class="ghost" title="Skills">🧩 Skills</button>
+      <label class="toggle" id="tempWrap" title="Temporary chats are not saved"><input type="checkbox" id="tempToggle"> Temporary</label>
       <button id="toolsBtn" class="ghost" title="Tools &amp; MCP servers">🔧 Tools</button>
-      <button id="libBtn" class="ghost embed-hide" title="Artifact library: the artifacts of all chats">🗂</button>
       <button id="wsBtn" class="ghost embed-hide" title="Workspace: trusted folders and scheduled tasks">📂 Workspace</button>
-      <button id="usageBtn" class="ghost" title="Token usage">📊 Usage</button>
-      <button id="findBtn" class="ghost" title="Find in conversation">🔍</button>
-      <button id="exportChatBtn" class="ghost" title="Export this chat">⤓</button>
-      <button id="compareBtn" class="ghost" title="Compare two models">⚖</button>
-      <button id="sideChatBtn" class="ghost embed-hide" title="Ask a side question in a panel of its own">💬 Side chat</button>
-      <button id="splitBtn" class="ghost embed-hide" title="Open a second pane of Lumen">▣ Split</button>
-      <button id="controlsBtn" class="ghost">Controls</button>
+      <button id="controlsBtn" class="ghost" title="System prompt, temperature, context length, voice">Controls</button>
+      <button id="moreBtn" class="ghost" type="button" popovertarget="moreMenu">More ▾</button>
+      <!-- What does not fit into the header moves in here by itself (fitHeader in app.js). -->
+      <div id="moreMenu" popover>
+        <button id="findBtn" class="ghost" title="Find in conversation">🔍 Find in this chat</button>
+        <button id="exportChatBtn" class="ghost" title="Export this chat">⤓ Export this chat</button>
+        <button id="compareBtn" class="ghost" title="Compare two models">⚖ Compare two models</button>
+        <button id="sideChatBtn" class="ghost embed-hide" title="Ask a side question in a panel of its own">💬 Side chat</button>
+        <button id="splitBtn" class="ghost embed-hide" title="Open a second pane of Lumen">▣ Split view</button>
+        <hr>
+        <button id="libBtn" class="ghost embed-hide" title="Artifact library: the artifacts of all chats">🗂 Artifacts</button>
+        <button id="skillsBtn" class="ghost" title="Skills">🧩 Skills</button>
+        <button id="usageBtn" class="ghost" title="Token usage">📊 Usage</button>
+      </div>
     </header>
 
     <div id="tabStrip" class="tabstrip" hidden>
@@ -92,6 +97,7 @@
     </div>
 
     <form id="composer">
+      <button type="button" id="toEnd" class="ghost" hidden>↓ Latest</button>
       <div class="ctxnote" id="ctxNote" role="status" hidden></div>
       <div class="box" id="dropzone">
         <div id="chips"></div>
@@ -99,7 +105,7 @@
         <button id="researchBtn" class="attach" type="button" title="Research: search the web and write a report with sources" aria-pressed="false" hidden>🔎</button>
         <button id="micBtn" class="attach" type="button" title="Dictate (uses your browser's speech service)" hidden>🎤</button>
         <input id="fileInput" type="file" multiple hidden accept="image/*,.pdf,.txt,.md,.csv,.json,.js,.ts,.py,.html,.css,.yaml,.yml,.xml,.log,.sh,.sql,.go,.rs,.java,.c,.cpp,.h,.rb,.php,.swift,.kt,text/*">
-        <textarea id="input" rows="1" placeholder="Send a message…  (Enter to send, Shift+Enter for newline)"></textarea>
+        <textarea id="input" rows="1" aria-label="Message" placeholder="Send a message…  (Enter to send, Shift+Enter for newline)"></textarea>
         <button id="sendBtn" class="send" type="submit" title="Send">↑</button>
         <button id="stopBtn" class="send stop" type="button" title="Stop" hidden>■</button>
       </div>
