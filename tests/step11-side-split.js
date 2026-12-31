@@ -198,6 +198,8 @@ const msgList = "JSON.stringify((state.chat ? state.chat.messages : []).map(m =>
   // ---- 6. the side chat ------------------------------------------------------
   const mainId = String(await ev(`state.chat.id`));
   ok('the main chat is saved and has an id', !!mainId && mainId !== 'undefined', mainId);
+  // The model names a chat after its first reply; that must be over before the snapshot.
+  for (let i = 0; i < 120 && !((await call('GET', '/api/chats/' + mainId)).json || {}).titled; i++) await sleep(500);
   const before = await call('GET', '/api/chats/' + mainId);
   const beforeMsgs = JSON.stringify((before.json || {}).messages || []);
   const beforeMeta = JSON.stringify({ t: (before.json || {}).title, m: (before.json || {}).model, s: (before.json || {}).system, p: (before.json || {}).project });
