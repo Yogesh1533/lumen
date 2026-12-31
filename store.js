@@ -22,7 +22,7 @@ function readJson(file, fallback) {
   return v;
 }
 
-const DELAY = 150;     // saves this close together become one write
+const DELAY = 10;      // saves this close together become one write; short, because the page waits for it
 const RETRY = 5000;    // a failed write is tried again
 class Writer {
   constructor() {
